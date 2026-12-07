@@ -126,6 +126,49 @@ export const EnvelopeEditorFieldsPageRenderer = ({ pageData }: { pageData: PageR
     onEmptyClick: selection.clear,
   });
 
+  useEffect(() => {
+    const currentSelection = selection.selection;
+
+    if (!currentSelection || currentSelection.groups.length === 0) {
+      return;
+    }
+
+    const handleLayerKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+
+      if (!event.altKey || event.ctrlKey || event.metaKey) {
+        return;
+      }
+
+      const formIds = currentSelection.groups.map((group) => group.id()).filter(Boolean);
+
+      if (formIds.length === 0) {
+        return;
+      }
+
+      const move =
+        currentSelection.kind === 'field' ? editorFields.moveFieldsByFormId : editorContents.moveContentsByFormId;
+
+      if (event.key === ']' || event.code === 'BracketRight') {
+        event.preventDefault();
+        move(formIds, event.shiftKey ? 'front' : 'forward');
+      }
+
+      if (event.key === '[' || event.code === 'BracketLeft') {
+        event.preventDefault();
+        move(formIds, event.shiftKey ? 'back' : 'backward');
+      }
+    };
+
+    window.addEventListener('keydown', handleLayerKeyDown);
+
+    return () => window.removeEventListener('keydown', handleLayerKeyDown);
+  }, [selection.selection, editorFields.moveFieldsByFormId, editorContents.moveContentsByFormId]);
+
   // The action bar and pending menus are DOM elements above the canvas, so a
   // placement click landing on one would press its button as well as placing the
   // item, and by then the button acts on the item just placed (e.g. removing it).

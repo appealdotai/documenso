@@ -82,11 +82,8 @@ export const useEnvelopeCanvasSelection = ({ getTransformerConfig, onChange }: U
       transformer.nodes(nextSelection?.groups ?? []);
     }
 
-    if (nextSelection?.groups.length === 1) {
-      nextSelection.groups[0].moveToTop();
-    }
-
-    // Above the item just raised, so its handles stay visible and clickable.
+    // Stacking order is owned by persisted field order / content zIndex rather
+    // than selection; keep the transformer on top so handles remain clickable.
     transformer?.moveToTop();
 
     setSelectionState(nextSelection);

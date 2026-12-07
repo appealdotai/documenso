@@ -320,13 +320,6 @@ export const useEnvelopeCanvasContentsLayer = ({
     contentImages.images,
   ]);
 
-  // So the content being worked on is never hidden behind another.
-  useEffect(() => {
-    if (isEditable && selectedGroups.length === 1) {
-      editorContents.bringContentToFront(selectedGroups[0].id());
-    }
-  }, [isEditable, selectedGroups]);
-
   useEffect(() => {
     if (!isEditable && (selectedGroups.length > 0 || pending.pendingCreation)) {
       pending.clearPending();

@@ -92,7 +92,10 @@ export const EnvelopeEditor = () => {
     syncEnvelope,
     flushAutosave,
     resetForms,
-    editorFields,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
     isAutoSaveEnabled,
     setIsAutoSaveEnabled,
     isSnappingEnabled,
@@ -196,7 +199,13 @@ export const EnvelopeEditor = () => {
       <UnsavedChangesDialog />
 
       {/* Floating save bar – shown when auto-save is off and there are unsaved changes */}
-      {!isAutoSaveEnabled && hasUnsavedChanges && <FloatingSaveBar />}
+      {!isAutoSaveEnabled && hasUnsavedChanges && (
+        <FloatingSaveBar
+          hasBottomToolbar={
+            envelope.envelopeItems.length > 0 && (pageToRender === 'addFields' || pageToRender === 'preview')
+          }
+        />
+      )}
 
       {/* Main Content Area */}
       <div className="flex h-[calc(100vh-4rem)] w-screen">
@@ -568,9 +577,9 @@ export const EnvelopeEditor = () => {
                   variant="ghost"
                   size="sm"
                   className="w-full justify-start"
-                  disabled={!editorFields.canUndo}
+                  disabled={!canUndo}
                   title={t`Undo (Ctrl+Z)`}
-                  onClick={() => editorFields.undo()}
+                  onClick={() => undo()}
                 >
                   <Undo2Icon className="h-4 w-4" />
 
@@ -587,9 +596,9 @@ export const EnvelopeEditor = () => {
                   variant="ghost"
                   size="sm"
                   className="w-full justify-start"
-                  disabled={!editorFields.canRedo}
+                  disabled={!canRedo}
                   title={t`Redo (Ctrl+Shift+Z)`}
-                  onClick={() => editorFields.redo()}
+                  onClick={() => redo()}
                 >
                   <Redo2Icon className="h-4 w-4" />
 

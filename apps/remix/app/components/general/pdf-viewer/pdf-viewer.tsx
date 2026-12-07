@@ -285,15 +285,21 @@ const VirtualizedPageList = ({
 
   useScrollToPage(contentRef, scrollToItem);
 
-  const previousDisplayWidthRef = useRef(displayWidth);
+  const previousDisplayWidthRef = useRef<number | null>(null);
 
   // Keeps the viewport's center point stable across zoom, otherwise zooming
   // anchors to the top left of the content.
   useLayoutEffect(() => {
+    if (constraintWidth <= rulerSize) {
+      previousDisplayWidthRef.current = null;
+      return;
+    }
+
     const previousDisplayWidth = previousDisplayWidthRef.current;
     previousDisplayWidthRef.current = displayWidth;
 
-    if (previousDisplayWidth === displayWidth || previousDisplayWidth === 0 || displayWidth === 0) {
+    // The first measured width establishes the layout, not a zoom transition.
+    if (previousDisplayWidth === null || previousDisplayWidth === displayWidth || displayWidth === 0) {
       return;
     }
 
@@ -337,7 +343,7 @@ const VirtualizedPageList = ({
 
     scrollEl.scrollTop = Math.max(0, newCenterY + contentOffsetTop - viewportHeight / 2);
     scrollEl.scrollLeft = Math.max(0, (scrollEl.scrollWidth - scrollEl.clientWidth) / 2);
-  }, [displayWidth, pages, rulerSize, scrollParentRef]);
+  }, [constraintWidth, displayWidth, pages, rulerSize, scrollParentRef]);
 
   return (
     <div

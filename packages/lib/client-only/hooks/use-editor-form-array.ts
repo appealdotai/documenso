@@ -138,10 +138,14 @@ export const useEditorFormArray = <TItem extends EditorItem, TSource>({
   );
 
   const replaceItems = useCallback(
-    (nextItems: TItem[]) => {
+    (nextItems: TItem[], { shouldTriggerChange = false } = {}) => {
       replace(nextItems);
+
+      if (shouldTriggerChange) {
+        triggerChange();
+      }
     },
-    [replace],
+    [replace, triggerChange],
   );
 
   const updateByFormId = useCallback(

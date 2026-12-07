@@ -1,19 +1,26 @@
 import type { TEnvelopeContentMeta } from '@documenso/lib/types/envelope-content-meta';
 import {
+  CONTENT_MAX_Z_INDEX,
   EnvelopeContentType,
   getContentRotation,
   normalizeContentRotation,
   ZEnvelopeContentMetaSchema,
 } from '@documenso/lib/types/envelope-content-meta';
 import type { TEditorEnvelope } from '@documenso/lib/types/envelope-editor';
-import { getLocalContentOrderId, getNextContentZIndex, isContentOnTop } from '@documenso/lib/utils/envelope-content';
+import {
+  getLocalContentOrderId,
+  getNextContentZIndex,
+  isContentOnTop,
+  sortContentsForRender,
+} from '@documenso/lib/utils/envelope-content';
 import type { PercentageBox } from '@documenso/lib/utils/geometry';
 import { clampPercentage, FIVE_DECIMAL_PLACES, roundTo } from '@documenso/lib/utils/geometry';
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { match } from 'ts-pattern';
 import { z } from 'zod';
 import { EDITOR_DUPLICATE_ITEM_OFFSET } from '../../constants/envelope-editor';
 import { createLocalFormId, useEditorFormArray } from './use-editor-form-array';
+import { type LayerDirection, reorderByDirection, useEditorHistory } from './use-editor-history';
 
 export const ZLocalContentSchema = z.object({
   id: z.string().optional(),
@@ -28,14 +35,71 @@ export const ZLocalContentSchema = z.object({
 
 export type TLocalContent = z.infer<typeof ZLocalContentSchema>;
 
+export type ContentLayerDirection = LayerDirection;
+
+const serializeContents = (contents: TLocalContent[]) =>
+  JSON.stringify(
+    contents.map(({ formId: _formId, id: _id, data, ...content }) => ({
+      ...content,
+      dataName: data?.name,
+      dataSize: data?.size,
+    })),
+  );
+
+/**
+ * Pure stacking-order move for contents on a single page. Preserves the
+ * deterministic render order (zIndex ascending, tie-broken by persisted ID)
+ * and renumbers `zIndex` sequentially from 0.
+ */
+export const reorderContentsByDirection = (
+  pageContents: TLocalContent[],
+  formIds: string[],
+  direction: ContentLayerDirection,
+): TLocalContent[] | null => {
+  const sortedEntries = sortContentsForRender(
+    pageContents.map((content) => ({
+      id: getLocalContentOrderId(content),
+      formId: content.formId,
+      content,
+    })),
+    (entry) => entry.content.contentMeta.zIndex,
+  );
+
+  const reordered = reorderByDirection(sortedEntries, formIds, direction);
+
+  if (!reordered) {
+    return null;
+  }
+
+  return reordered.map((entry, index) => ({
+    ...entry.content,
+    contentMeta: {
+      ...entry.content.contentMeta,
+      zIndex: Math.min(index, CONTENT_MAX_Z_INDEX),
+    },
+  }));
+};
+
 type EditorContentsProps = {
   envelope: TEditorEnvelope;
 
   handleContentsUpdate: (getContents: () => TLocalContent[]) => unknown;
+
+  handleContentsFlush?: () => Promise<void>;
+
+  onHistoryRecord?: () => void;
 };
 
 type UseEditorContentsResponse = {
   localContents: TLocalContent[];
+  isDirty: boolean;
+  markSaved: (contents?: TLocalContent[]) => void;
+
+  undo: () => void;
+  redo: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  clearHistoryFuture: () => void;
 
   selectedContent: TLocalContent | undefined;
   setSelectedContent: (formId: string | null) => void;
@@ -58,6 +122,7 @@ type UseEditorContentsResponse = {
   patchContentMeta: (formId: string, patch: Partial<TEnvelopeContentMeta>) => void;
 
   duplicateContent: (content: TLocalContent) => TLocalContent;
+  moveContentsByFormId: (formIds: string[], direction: ContentLayerDirection) => void;
 
   getContentByFormId: (formId: string) => TLocalContent | undefined;
 
@@ -69,7 +134,11 @@ type UseEditorContentsResponse = {
 export const useEditorContents = ({
   envelope,
   handleContentsUpdate,
+  handleContentsFlush,
+  onHistoryRecord,
 }: EditorContentsProps): UseEditorContentsResponse => {
+  const recordHistoryRef = useRef<((nextContents: TLocalContent[]) => void) | null>(null);
+
   const contentsArray = useEditorFormArray<TLocalContent, TEditorEnvelope['contents'][number]>({
     schema: ZLocalContentSchema,
     sources: envelope.contents,
@@ -80,8 +149,31 @@ export const useEditorContents = ({
       dataContentId: content.dataContentId,
       data: content.data,
     }),
-    onChange: handleContentsUpdate,
+    onChange: (getContents) => {
+      recordHistoryRef.current?.(getContents());
+      handleContentsUpdate(getContents);
+    },
   });
+
+  const { getItems, replaceItems } = contentsArray;
+
+  const onRestore = useCallback(
+    (getRestoredItems: () => TLocalContent[]) => {
+      void handleContentsUpdate(getRestoredItems);
+      void handleContentsFlush?.();
+    },
+    [handleContentsFlush, handleContentsUpdate],
+  );
+
+  const history = useEditorHistory<TLocalContent>({
+    getItems,
+    replaceItems,
+    serializeItems: serializeContents,
+    onRestore,
+    onRecord: onHistoryRecord,
+  });
+
+  recordHistoryRef.current = history.recordChange;
 
   const getPageSiblings = (content: Pick<TLocalContent, 'envelopeItemId' | 'contentMeta'>, excludeFormId?: string) =>
     contentsArray
@@ -147,6 +239,7 @@ export const useEditorContents = ({
       },
       { shouldTriggerChange: false },
     );
+    history.syncSnapshotWithoutHistory();
   };
 
   const updateContentByFormId = useCallback(
@@ -219,8 +312,86 @@ export const useEditorContents = ({
     [contentsArray.updateByFormId],
   );
 
+  const moveContentsByFormId = useCallback(
+    (formIds: string[], direction: ContentLayerDirection) => {
+      const currentContents = getItems();
+      const selectedSet = new Set(formIds);
+      const selectedContents = currentContents.filter((content) => selectedSet.has(content.formId));
+
+      if (selectedContents.length === 0) {
+        return;
+      }
+
+      const targetPages = new Set(
+        selectedContents.map((content) => `${content.envelopeItemId}:${content.contentMeta.page}`),
+      );
+      const nextZIndexByFormId = new Map<string, number>();
+
+      for (const pageKey of targetPages) {
+        const pageContents = currentContents.filter(
+          (content) => `${content.envelopeItemId}:${content.contentMeta.page}` === pageKey,
+        );
+
+        const reorderedPageContents = reorderContentsByDirection(pageContents, formIds, direction);
+
+        if (!reorderedPageContents) {
+          continue;
+        }
+
+        for (const content of reorderedPageContents) {
+          nextZIndexByFormId.set(content.formId, content.contentMeta.zIndex);
+        }
+      }
+
+      const hasOrderChanged = currentContents.some((content) => {
+        const nextZIndex = nextZIndexByFormId.get(content.formId);
+
+        return nextZIndex !== undefined && nextZIndex !== content.contentMeta.zIndex;
+      });
+
+      if (!hasOrderChanged) {
+        return;
+      }
+
+      const nextContents = currentContents.map((content) => {
+        const nextZIndex = nextZIndexByFormId.get(content.formId);
+
+        if (nextZIndex === undefined) {
+          return content;
+        }
+
+        return {
+          ...content,
+          contentMeta: {
+            ...content.contentMeta,
+            zIndex: nextZIndex,
+          },
+        };
+      });
+
+      replaceItems(nextContents, { shouldTriggerChange: true });
+    },
+    [getItems, replaceItems],
+  );
+
+  const resetFormWithHistory = useCallback(
+    (contents?: TEditorEnvelope['contents']) => {
+      contentsArray.resetForm(contents);
+      history.resetHistory(getItems());
+    },
+    [contentsArray.resetForm, getItems, history.resetHistory],
+  );
+
   return {
     localContents: contentsArray.items,
+    isDirty: history.isDirty,
+    markSaved: history.markSaved,
+
+    undo: history.undo,
+    redo: history.redo,
+    canUndo: history.canUndo,
+    canRedo: history.canRedo,
+    clearHistoryFuture: history.clearFuture,
 
     addContent,
     setContentPersistedIds,
@@ -228,6 +399,7 @@ export const useEditorContents = ({
     updateContentByFormId,
     patchContentMeta,
     duplicateContent,
+    moveContentsByFormId,
 
     getContentByFormId: contentsArray.findItem,
     bringContentToFront,
@@ -235,7 +407,7 @@ export const useEditorContents = ({
     selectedContent: contentsArray.selectedItem,
     setSelectedContent: contentsArray.setSelected,
 
-    resetForm: contentsArray.resetForm,
+    resetForm: resetFormWithHistory,
   };
 };
 

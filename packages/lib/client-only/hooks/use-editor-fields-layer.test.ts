@@ -1,6 +1,8 @@
+import { EnvelopeContentShapeType, EnvelopeContentType } from '@documenso/lib/types/envelope-content-meta';
 import { FieldType } from '@prisma/client';
 import { assert, describe, expect, it } from 'vitest';
 
+import { reorderContentsByDirection, type TLocalContent } from './use-editor-contents';
 import { renumberFieldOrder, reorderFieldsByDirection, type TLocalField } from './use-editor-fields';
 
 const makeField = (formId: string, order: number): TLocalField => ({
@@ -68,5 +70,89 @@ describe('reorderFieldsByDirection', () => {
     const fields = [makeField('a', 0)];
 
     expect(reorderFieldsByDirection(fields, ['missing'], 'front')).toBeNull();
+  });
+});
+
+const makeShapeContent = (formId: string, zIndex: number, id?: string): TLocalContent => ({
+  id,
+  formId,
+  envelopeItemId: 'item-1',
+  dataContentId: null,
+  contentMeta: {
+    type: EnvelopeContentType.SHAPE,
+    shape: EnvelopeContentShapeType.RECTANGLE,
+    page: 1,
+    positionX: 10,
+    positionY: 10,
+    width: 20,
+    height: 20,
+    zIndex,
+    rotation: 0,
+    strokeWidth: 1,
+    strokeColor: '#000000',
+    strokeStyle: 'solid',
+    fillColor: null,
+    fillOpacity: 1,
+  },
+});
+
+const orderedContentIds = (contents: TLocalContent[] | null) => {
+  assert(contents, 'expected reorder to produce contents');
+
+  return contents.map((content) => content.formId);
+};
+
+describe('reorderContentsByDirection', () => {
+  it('should move a content to the front and back and renumber zIndex sequentially', () => {
+    const contents = [makeShapeContent('a', 0), makeShapeContent('b', 1), makeShapeContent('c', 2)];
+
+    const fronted = reorderContentsByDirection(contents, ['a'], 'front');
+    expect(orderedContentIds(fronted)).toEqual(['b', 'c', 'a']);
+    expect(fronted?.map((c) => c.contentMeta.zIndex)).toEqual([0, 1, 2]);
+
+    const backed = reorderContentsByDirection(contents, ['c'], 'back');
+    expect(orderedContentIds(backed)).toEqual(['c', 'a', 'b']);
+    expect(backed?.map((c) => c.contentMeta.zIndex)).toEqual([0, 1, 2]);
+  });
+
+  it('should move a content one step forward or backward using deterministic tie-breaking', () => {
+    const contents = [
+      makeShapeContent('b', 0, 'id-2'),
+      makeShapeContent('a', 0, 'id-1'),
+      makeShapeContent('c', 1, 'id-3'),
+    ];
+
+    const forward = reorderContentsByDirection(contents, ['a'], 'forward');
+    expect(orderedContentIds(forward)).toEqual(['b', 'a', 'c']);
+    expect(forward?.map((c) => c.contentMeta.zIndex)).toEqual([0, 1, 2]);
+
+    const backward = reorderContentsByDirection(contents, ['c'], 'backward');
+    expect(orderedContentIds(backward)).toEqual(['a', 'c', 'b']);
+    expect(contents.map((content) => content.contentMeta.zIndex)).toEqual([0, 0, 1]);
+    expect(contents.map((content) => content.formId)).toEqual(['b', 'a', 'c']);
+  });
+
+  it('should preserve a selected block and ignore missing selections', () => {
+    const contents = [
+      makeShapeContent('a', 0),
+      makeShapeContent('b', 1),
+      makeShapeContent('c', 2),
+      makeShapeContent('d', 3),
+    ];
+
+    expect(orderedContentIds(reorderContentsByDirection(contents, ['b', 'c'], 'forward'))).toEqual([
+      'a',
+      'd',
+      'b',
+      'c',
+    ]);
+    expect(orderedContentIds(reorderContentsByDirection(contents, ['b', 'c'], 'backward'))).toEqual([
+      'b',
+      'c',
+      'a',
+      'd',
+    ]);
+    expect(reorderContentsByDirection(contents, ['missing'], 'front')).toBeNull();
+    expect(orderedContentIds(reorderContentsByDirection(contents, ['d'], 'forward'))).toEqual(['a', 'b', 'c', 'd']);
   });
 });
