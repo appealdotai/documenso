@@ -70,7 +70,7 @@ export const DocumentSigningDateField = ({
 
   const resolvedDateFormat = dateFormat ?? DEFAULT_DOCUMENT_DATE_FORMAT;
 
-  const localDateString = convertToLocalSystemFormat(field.customText, dateFormat, timezone);
+  const localDateString = convertToLocalSystemFormat({ customText: field.customText, dateFormat, timezone });
   const isDifferentTime = field.inserted && localDateString !== field.customText;
   const tooltipText = t`"${field.customText}" will appear on the document as it has a timezone of "${timezone || ''}".`;
 

@@ -1,13 +1,14 @@
 import { FieldType } from '@prisma/client';
 import Konva from 'konva';
 
-import { DEFAULT_STANDARD_FONT_SIZE } from '../../constants/pdf';
+import { getSignatureFontFamily } from '../../constants/pdf';
 import type { GenericTextFieldTypeMetas } from '../../types/field-meta';
 import {
   FIELD_DEFAULT_GENERIC_ALIGN,
   FIELD_DEFAULT_GENERIC_VERTICAL_ALIGN,
   FIELD_DEFAULT_LETTER_SPACING,
   FIELD_DEFAULT_LINE_HEIGHT,
+  resolveFieldFontSize,
   resolveFieldOverflowMode,
 } from '../../types/field-meta';
 import { formatIsoDateForDisplay } from '../../utils/date-input-format';
@@ -32,6 +33,7 @@ const upsertFieldText = (field: FieldToRender, options: RenderFieldElementOption
   const { fieldX, fieldY, fieldWidth, fieldHeight } = calculateFieldPosition(field, pageWidth, pageHeight);
 
   const fieldMeta = field.fieldMeta as GenericTextFieldTypeMetas | undefined;
+  const isHandwriting = fieldMeta?.type === 'initials' && fieldMeta.fontFamily === 'handwriting';
 
   const fieldTypeName = translations?.[field.type] || field.type;
 
@@ -46,7 +48,7 @@ const upsertFieldText = (field: FieldToRender, options: RenderFieldElementOption
   // Calculate text positioning based on alignment
   const textX = 0;
   const textY = 0;
-  const textFontSize = fieldMeta?.fontSize || DEFAULT_STANDARD_FONT_SIZE;
+  const textFontSize = resolveFieldFontSize(fieldMeta);
   const textFontFamily =
     fieldMeta?.type === 'text' ? resolveFieldFontFamily(fieldMeta.fontFamily) : konvaTextFontFamily;
   const textFontStyle = fieldMeta?.type === 'text' ? resolveFieldFontStyle(fieldMeta) : 'normal';
@@ -158,6 +160,8 @@ const upsertFieldText = (field: FieldToRender, options: RenderFieldElementOption
     }
   }
 
+  const textFontFamily = isHandwriting ? getSignatureFontFamily(textToRender) : konvaTextFontFamily;
+
   const overflowLayout = calculateOverflowLayout({
     overflowMode: resolveFieldOverflowMode(fieldMeta),
     isLabel,
@@ -204,6 +208,7 @@ const upsertFieldText = (field: FieldToRender, options: RenderFieldElementOption
     isLabel,
     textToRender,
     textFontSize,
+    textFontFamily,
     textAlign,
     textVerticalAlign,
     textLineHeight,
@@ -237,6 +242,7 @@ export const renderGenericTextFieldElement = (field: FieldToRender, options: Ren
     isLabel,
     textToRender,
     textFontSize,
+    textFontFamily,
     textAlign,
     textVerticalAlign,
     textLineHeight,
