@@ -7,7 +7,7 @@ import type { EnvelopePageItemsVisibility } from '@documenso/lib/types/envelope-
 import { FIELD_META_DEFAULT_VALUES } from '@documenso/lib/types/field-meta';
 import { MIN_FIELD_HEIGHT_PX, MIN_FIELD_WIDTH_PX } from '@documenso/lib/universal/field-renderer/field-renderer';
 import { renderField } from '@documenso/lib/universal/field-renderer/render-field';
-import { getClientSideFieldTranslations } from '@documenso/lib/utils/fields';
+import { getClientSideFieldTranslations, sortFieldsByStackOrder } from '@documenso/lib/utils/fields';
 import { getOverlappingFieldPairs } from '@documenso/lib/utils/fields-overlap';
 import { canRecipientFieldsBeModified } from '@documenso/lib/utils/recipients';
 import { useLingui } from '@lingui/react/macro';
@@ -44,7 +44,7 @@ export const useEnvelopeCanvasFieldsLayer = ({
 }: UseEnvelopeCanvasFieldsLayerOptions) => {
   const { i18n } = useLingui();
   const analytics = useAnalytics();
-  const { envelope, editorFields, getRecipientColorKey } = useCurrentEnvelopeEditor();
+  const { envelope, editorFields, getRecipientColorKey, selectedEditorTab } = useCurrentEnvelopeEditor();
   const { currentEnvelopeItem, setRenderError } = useCurrentEnvelopeRender();
 
   const { stage, pageLayer, scale, pageNumber, unscaledViewport, scaledViewport } = canvas;
@@ -54,8 +54,10 @@ export const useEnvelopeCanvasFieldsLayer = ({
 
   const localPageFields = useMemo(
     () =>
-      editorFields.localFields.filter(
-        (field) => field.page === pageNumber && field.envelopeItemId === currentEnvelopeItem?.id,
+      sortFieldsByStackOrder(
+        editorFields.localFields.filter(
+          (field) => field.page === pageNumber && field.envelopeItemId === currentEnvelopeItem?.id,
+        ),
       ),
     [editorFields.localFields, pageNumber, currentEnvelopeItem?.id],
   );
@@ -259,10 +261,38 @@ export const useEnvelopeCanvasFieldsLayer = ({
     }
   };
 
+  const applyFieldsStacking = () => {
+    const layer = pageLayer.current;
+
+    if (!layer) {
+      return;
+    }
+
+    const groups = localPageFields.flatMap((field) => {
+      const group = layer.findOne(`#${field.formId}`);
+
+      return group instanceof Konva.Group ? [group] : [];
+    });
+
+    // Contents sit above muted fields while the contents tab is active, and
+    // below fields otherwise. Preserve ascending stack order in both cases.
+    if (selectedEditorTab === 'contents') {
+      for (const group of [...groups].reverse()) {
+        group.moveToBottom();
+      }
+    } else {
+      for (const group of groups) {
+        group.moveToTop();
+      }
+    }
+  };
+
   const renderAll = () => {
     for (const field of localPageFields) {
       renderFieldOnLayer(field);
     }
+
+    applyFieldsStacking();
   };
 
   const selectInBox = (box: EnvelopeCanvasBox) => {
@@ -331,6 +361,8 @@ export const useEnvelopeCanvasFieldsLayer = ({
       render: renderFieldOnLayer,
     });
 
+    applyFieldsStacking();
+
     const liveSelectedGroups = getLiveEnvelopeCanvasGroups(selectedGroups, isOnPage);
 
     if (liveSelectedGroups.length !== selectedGroups.length) {
@@ -355,6 +387,7 @@ export const useEnvelopeCanvasFieldsLayer = ({
   }, [
     localPageFields,
     selectedGroups,
+    selectedEditorTab,
     overlappingFieldFormIds,
     isTransforming,
     editorFields.selectedField?.formId,

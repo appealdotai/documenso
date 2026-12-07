@@ -38,6 +38,7 @@ import type { TLocalContent } from '../hooks/use-editor-contents';
 import { useEditorContents } from '../hooks/use-editor-contents';
 import type { TLocalField } from '../hooks/use-editor-fields';
 import { useEditorFields } from '../hooks/use-editor-fields';
+import { EDITOR_MAX_HISTORY_SIZE } from '../hooks/use-editor-history';
 import { useEditorRecipients } from '../hooks/use-editor-recipients';
 import { useEnvelopeAutosave } from '../hooks/use-envelope-autosave';
 
@@ -108,6 +109,11 @@ type EnvelopeEditorProviderValue = {
   hasUnsavedChanges: boolean;
   saveNow: () => Promise<void>;
   discardChanges: () => Promise<void>;
+
+  undo: () => void;
+  redo: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
 
   navigationBlocker: ReturnType<typeof useBlocker>;
 
@@ -291,8 +297,16 @@ export const EnvelopeEditorProvider = ({
     }
   });
 
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [hasOtherUnsavedChanges, setHasOtherUnsavedChanges] = useState(false);
   const [isSnappingEnabled, setIsSnappingEnabled] = useState(true);
+
+  const historyPastSourcesRef = useRef<('fields' | 'contents')[]>([]);
+  const historyFutureSourcesRef = useRef<('fields' | 'contents')[]>([]);
+  const [, setHistoryTimelineVersion] = useState(0);
+  const bumpHistoryTimeline = useCallback(() => {
+    setHistoryTimelineVersion((version) => version + 1);
+  }, []);
+  const clearContentsHistoryFutureRef = useRef<(() => void) | null>(null);
 
   const previousAutoSaveEnabledRef = useRef(isAutoSaveEnabled);
   const isAutoSaveEnabledRef = useRef(isAutoSaveEnabled);
@@ -314,10 +328,6 @@ export const EnvelopeEditorProvider = ({
   const editorFields = useEditorFields({
     envelope,
     handleFieldsUpdate: (getFields) => {
-      if (!isAutoSaveEnabledRef.current) {
-        setHasUnsavedChanges(true);
-      }
-
       setFieldsDebounced(getFields);
     },
     handleFieldsFlush: async () => {
@@ -325,18 +335,81 @@ export const EnvelopeEditorProvider = ({
         await flushSetFields();
       }
     },
+    onHistoryRecord: () => {
+      historyPastSourcesRef.current = [
+        ...historyPastSourcesRef.current.slice(-(EDITOR_MAX_HISTORY_SIZE - 1)),
+        'fields',
+      ];
+      historyFutureSourcesRef.current = [];
+      clearContentsHistoryFutureRef.current?.();
+      bumpHistoryTimeline();
+    },
   });
 
   const editorContents = useEditorContents({
     envelope,
     handleContentsUpdate: (getContents) => {
-      if (!isAutoSaveEnabledRef.current) {
-        setHasUnsavedChanges(true);
-      }
-
       setContentsDebounced(getContents);
     },
+    handleContentsFlush: async () => {
+      if (isAutoSaveEnabledRef.current) {
+        await flushSetContents();
+      }
+    },
+    onHistoryRecord: () => {
+      historyPastSourcesRef.current = [
+        ...historyPastSourcesRef.current.slice(-(EDITOR_MAX_HISTORY_SIZE - 1)),
+        'contents',
+      ];
+      historyFutureSourcesRef.current = [];
+      editorFields.clearHistoryFuture();
+      bumpHistoryTimeline();
+    },
   });
+
+  clearContentsHistoryFutureRef.current = editorContents.clearHistoryFuture;
+
+  const hasUnsavedChanges = hasOtherUnsavedChanges || editorFields.isDirty || editorContents.isDirty;
+
+  const clearHistoryTimeline = useCallback(() => {
+    historyPastSourcesRef.current = [];
+    historyFutureSourcesRef.current = [];
+    bumpHistoryTimeline();
+  }, [bumpHistoryTimeline]);
+
+  const undo = useCallback(() => {
+    if (historyPastSourcesRef.current.length === 0) {
+      return;
+    }
+
+    const source = historyPastSourcesRef.current[historyPastSourcesRef.current.length - 1];
+    historyPastSourcesRef.current = historyPastSourcesRef.current.slice(0, -1);
+    historyFutureSourcesRef.current = [...historyFutureSourcesRef.current, source];
+    bumpHistoryTimeline();
+
+    if (source === 'fields') {
+      editorFields.undo();
+    } else {
+      editorContents.undo();
+    }
+  }, [bumpHistoryTimeline, editorContents.undo, editorFields.undo]);
+
+  const redo = useCallback(() => {
+    if (historyFutureSourcesRef.current.length === 0) {
+      return;
+    }
+
+    const source = historyFutureSourcesRef.current[historyFutureSourcesRef.current.length - 1];
+    historyFutureSourcesRef.current = historyFutureSourcesRef.current.slice(0, -1);
+    historyPastSourcesRef.current = [...historyPastSourcesRef.current.slice(-(EDITOR_MAX_HISTORY_SIZE - 1)), source];
+    bumpHistoryTimeline();
+
+    if (source === 'fields') {
+      editorFields.redo();
+    } else {
+      editorContents.redo();
+    }
+  }, [bumpHistoryTimeline, editorContents.redo, editorFields.redo]);
 
   const editorRecipients = useEditorRecipients({
     envelope,
@@ -409,7 +482,7 @@ export const EnvelopeEditorProvider = ({
 
   const setRecipientsDebounced = (localRecipients: SetRecipientsPayload) => {
     if (!isAutoSaveEnabledRef.current) {
-      setHasUnsavedChanges(true);
+      setHasOtherUnsavedChanges(true);
     }
 
     triggerSetRecipients(localRecipients);
@@ -465,6 +538,10 @@ export const EnvelopeEditorProvider = ({
           editorFields.setFieldId(localField.formId, field.id);
         }
       });
+
+      if (isAutoSaveEnabledRef.current) {
+        editorFields.markSaved(localFields);
+      }
     } catch (err) {
       console.error(err);
 
@@ -538,6 +615,16 @@ export const EnvelopeEditorProvider = ({
           localContent.dataContentId,
         );
       });
+
+      if (isAutoSaveEnabledRef.current) {
+        editorContents.markSaved(
+          localContents.map((localContent) => {
+            const persisted = contents.find((content) => content.formId === localContent.formId);
+
+            return persisted ? { ...localContent, dataContentId: persisted.dataContentId } : localContent;
+          }),
+        );
+      }
     } catch (err) {
       console.error(err);
 
@@ -637,7 +724,7 @@ export const EnvelopeEditorProvider = ({
     }));
 
     if (!isAutoSaveEnabledRef.current) {
-      setHasUnsavedChanges(true);
+      setHasOtherUnsavedChanges(true);
     }
 
     updateEnvelopeDebounced(envelopeUpdates);
@@ -684,6 +771,7 @@ export const EnvelopeEditorProvider = ({
 
       editorFields.resetForm(fetchedEnvelopeData.data.fields);
       editorContents.resetForm(fetchedEnvelopeData.data.contents);
+      clearHistoryTimeline();
     }
   };
 
@@ -776,6 +864,7 @@ export const EnvelopeEditorProvider = ({
 
     editorFields.resetForm(currentEnvelope.fields);
     editorContents.resetForm(currentEnvelope.contents);
+    clearHistoryTimeline();
   };
 
   const flushAutosave = async (): Promise<TEditorEnvelope> => {
@@ -805,11 +894,12 @@ export const EnvelopeEditorProvider = ({
     void flushAutosave()
       .then(() => {
         editorFields.markSaved();
-        setHasUnsavedChanges(false);
+        editorContents.markSaved();
+        setHasOtherUnsavedChanges(false);
         setAutosaveError(false);
       })
       .catch(() => undefined);
-  }, [editorFields.markSaved, flushAutosave, isAutoSaveEnabled]);
+  }, [editorContents.markSaved, editorFields.markSaved, flushAutosave, isAutoSaveEnabled]);
 
   useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -831,7 +921,8 @@ export const EnvelopeEditorProvider = ({
     try {
       await flushAutosave();
       editorFields.markSaved();
-      setHasUnsavedChanges(false);
+      editorContents.markSaved();
+      setHasOtherUnsavedChanges(false);
       setAutosaveError(false);
     } finally {
       isAutoSaveEnabledRef.current = isAutoSaveEnabled;
@@ -847,7 +938,7 @@ export const EnvelopeEditorProvider = ({
 
     if (isEmbedded) {
       resetForms();
-      setHasUnsavedChanges(false);
+      setHasOtherUnsavedChanges(false);
       return;
     }
 
@@ -863,9 +954,10 @@ export const EnvelopeEditorProvider = ({
 
       editorFields.resetForm(fetchedEnvelopeData.data.fields);
       editorContents.resetForm(fetchedEnvelopeData.data.contents);
+      clearHistoryTimeline();
     }
 
-    setHasUnsavedChanges(false);
+    setHasOtherUnsavedChanges(false);
     setAutosaveError(false);
   };
 
@@ -899,6 +991,10 @@ export const EnvelopeEditorProvider = ({
         hasUnsavedChanges,
         saveNow,
         discardChanges,
+        undo,
+        redo,
+        canUndo: historyPastSourcesRef.current.length > 0,
+        canRedo: historyFutureSourcesRef.current.length > 0,
         navigationBlocker,
         isSnappingEnabled,
         setIsSnappingEnabled,

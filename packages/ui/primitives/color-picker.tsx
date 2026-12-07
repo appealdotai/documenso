@@ -1,9 +1,12 @@
+import { Trans, useLingui } from '@lingui/react/macro';
 import { colord } from 'colord';
+import { PipetteIcon } from 'lucide-react';
 import type { HTMLAttributes } from 'react';
 import { useEffect, useState } from 'react';
 import { HexAlphaColorPicker, HexColorInput, HexColorPicker, setNonce } from 'react-colorful';
 
 import { cn } from '../lib/utils';
+import { Button } from './button';
 import { Popover, PopoverContent, PopoverTrigger } from './popover';
 
 export type ColorPickerProps = {
@@ -52,10 +55,19 @@ export const ColorPicker = ({
   trigger,
   ...props
 }: ColorPickerProps) => {
+  const { t } = useLingui();
+
   const initialValue = value || defaultValue;
   const [color, setColor] = useState(initialValue);
   const [inputColor, setInputColor] = useState(initialValue);
   const [isOpen, setIsOpen] = useState(false);
+  const [hasEyeDropper, setHasEyeDropper] = useState(false);
+  const [isSampling, setIsSampling] = useState(false);
+  const [hasSamplingError, setHasSamplingError] = useState(false);
+
+  useEffect(() => {
+    setHasEyeDropper(window.isSecureContext && 'EyeDropper' in window);
+  }, []);
 
   // External value changes are ignored while open so they do not fight the user's edits.
   useEffect(() => {
@@ -89,6 +101,29 @@ export const ColorPicker = ({
     emitChange(inputColor);
   };
 
+  const sampleColor = async () => {
+    const EyeDropper = (window as Window & { EyeDropper?: EyeDropperConstructor }).EyeDropper;
+
+    if (!EyeDropper || disabled || isSampling) {
+      return;
+    }
+
+    setIsSampling(true);
+    setHasSamplingError(false);
+
+    try {
+      const result = await new EyeDropper().open();
+
+      emitChange(result.sRGBHex);
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        setHasSamplingError(true);
+      }
+    } finally {
+      setIsSampling(false);
+    }
+  };
+
   useEffect(() => {
     if (nonce) {
       setNonce(nonce);
@@ -112,7 +147,7 @@ export const ColorPicker = ({
       {trigger ? (
         <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       ) : (
-        <PopoverTrigger>
+        <PopoverTrigger asChild>
           <button
             type="button"
             disabled={disabled}
@@ -162,7 +197,32 @@ export const ColorPicker = ({
           nonce={nonce}
           alpha={enableAlpha}
         />
+
+        {hasEyeDropper && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="mt-3 w-full gap-2"
+            disabled={disabled || isSampling}
+            title={t`Pick a color from the screen`}
+            onClick={() => void sampleColor()}
+          >
+            <PipetteIcon className="h-4 w-4" />
+            <Trans>Pick from screen</Trans>
+          </Button>
+        )}
+
+        {hasSamplingError && (
+          <p role="alert" className="mt-2 text-destructive text-sm">
+            <Trans>Unable to pick a color. Please try again.</Trans>
+          </p>
+        )}
       </PopoverContent>
     </Popover>
   );
+};
+
+type EyeDropperConstructor = new () => {
+  open: () => Promise<{ sRGBHex: string }>;
 };

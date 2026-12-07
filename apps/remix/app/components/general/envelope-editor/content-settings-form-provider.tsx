@@ -1,4 +1,5 @@
 import type { TLocalContent } from '@documenso/lib/client-only/hooks/use-editor-contents';
+import { useLatestRef } from '@documenso/lib/client-only/hooks/use-latest-ref';
 import { useCurrentEnvelopeEditor } from '@documenso/lib/client-only/providers/envelope-editor-provider';
 import {
   CONTENT_HIGHLIGHT_META_DEFAULT_VALUES,
@@ -14,8 +15,9 @@ import {
 } from '@documenso/lib/types/envelope-content-meta';
 import { Form } from '@documenso/ui/primitives/form/form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { createContext, useContext, useLayoutEffect, useState } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
 import { type FieldValues, useForm, useFormContext } from 'react-hook-form';
+import { isDeepEqual } from 'remeda';
 import { match } from 'ts-pattern';
 import { z } from 'zod';
 
@@ -54,11 +56,15 @@ export const ContentSettingsFormProvider = ({ content, children }: ContentSettin
   // immediately given another pushes an empty string back into the form (its
   // hidden native select has no options yet), surfacing as a spurious validation error.
   const [readyFormId, setReadyFormId] = useState<string | null>(null);
+  const isResettingRef = useRef(false);
+  const latestContentMetaRef = useLatestRef(content?.contentMeta ?? null);
 
   // Reset before subscribing so the reset is not observed as an edit. A layout
   // effect so the fields beneath never paint the previous content's values.
   useLayoutEffect(() => {
+    isResettingRef.current = true;
     form.reset(config.defaultValues);
+    isResettingRef.current = false;
     setReadyFormId(formId);
 
     if (!formId) {
@@ -66,9 +72,21 @@ export const ContentSettingsFormProvider = ({ content, children }: ContentSettin
     }
 
     const subscription = form.watch((values) => {
+      if (isResettingRef.current) {
+        return;
+      }
+
       const parsed = config.schema.safeParse(values);
 
       if (!parsed.success) {
+        return;
+      }
+
+      const currentMeta = latestContentMetaRef.current as Record<string, unknown> | null;
+      const hasMetaChanged =
+        !currentMeta || Object.entries(parsed.data).some(([key, value]) => !isDeepEqual(currentMeta[key], value));
+
+      if (!hasMetaChanged) {
         return;
       }
 
@@ -79,6 +97,22 @@ export const ContentSettingsFormProvider = ({ content, children }: ContentSettin
     // Only the selected content matters; its config is derived from it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form, formId, editorContents.patchContentMeta]);
+
+  // Keep the form synchronized when the selected content's meta changes
+  // externally (e.g. via undo/redo).
+  useLayoutEffect(() => {
+    if (!formId || readyFormId !== formId) {
+      return;
+    }
+
+    if (isDeepEqual(form.getValues(), config.defaultValues)) {
+      return;
+    }
+
+    isResettingRef.current = true;
+    form.reset(config.defaultValues);
+    isResettingRef.current = false;
+  }, [form, formId, readyFormId, config.defaultValues]);
 
   const isReady = formId !== null && formId === readyFormId;
 

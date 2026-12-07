@@ -20,6 +20,8 @@ import {
   type TTextFieldMeta,
 } from '@documenso/lib/types/field-meta';
 import { getEnvelopeItemPermissions } from '@documenso/lib/utils/envelope';
+import { getLocalContentOrderId, sortContentsForRender } from '@documenso/lib/utils/envelope-content';
+import { sortFieldsByStackOrder } from '@documenso/lib/utils/fields';
 import { getOverlappingFieldPairs } from '@documenso/lib/utils/fields-overlap';
 import { canRecipientFieldsBeModified } from '@documenso/lib/utils/recipients';
 import { AnimateGenericFadeInOut } from '@documenso/ui/components/animate/animate-generic-fade-in-out';
@@ -68,6 +70,7 @@ import { EnvelopePdfViewer } from '~/components/general/pdf-viewer/envelope-pdf-
 import { useCurrentTeam } from '~/providers/team';
 import { ContentImageUploadDialog } from './content-image-upload-dialog';
 import { ContentSettingsFormProvider } from './content-settings-form-provider';
+import { EditorArrangeSection } from './editor-sidebar-components';
 import { EnvelopeEditorContentDragDrop } from './envelope-editor-content-drag-drop';
 import { EnvelopeEditorFieldDragDrop } from './envelope-editor-fields-drag-drop';
 import { EnvelopeEditorFieldsPageRenderer } from './envelope-editor-fields-page-renderer';
@@ -113,6 +116,8 @@ export const EnvelopeEditorFieldsPage = () => {
     editorConfig,
     selectedEditorTab,
     setSelectedEditorTab,
+    undo,
+    redo,
   } = useCurrentEnvelopeEditor();
 
   const { currentEnvelopeItem, setCurrentEnvelopeItem, viewerControls } = useCurrentEnvelopeRender();
@@ -241,6 +246,44 @@ export const EnvelopeEditorFieldsPage = () => {
       editorContents.setSelectedContent(null);
     }
   }, [currentEnvelopeItem?.id]);
+
+  /**
+   * Global keyboard shortcuts for undo (Ctrl/Cmd+Z) and redo (Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y).
+   * Hosted once on the fields page so multi-page PDF renders do not fire multiple times.
+   */
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+
+      const isMac = navigator.platform.toUpperCase().includes('MAC');
+      const isModifier = isMac ? event.metaKey : event.ctrlKey;
+
+      if (!isModifier || event.altKey) {
+        return;
+      }
+
+      const key = event.key.toLowerCase();
+
+      if (key === 'z' && !event.shiftKey) {
+        event.preventDefault();
+        undo();
+        return;
+      }
+
+      if ((key === 'z' && event.shiftKey) || key === 'y') {
+        event.preventDefault();
+        redo();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [undo, redo]);
 
   const onDetectClick = () => {
     if (!team.preferences.aiFeaturesEnabled) {
@@ -608,6 +651,36 @@ export const EnvelopeEditorFieldsPage = () => {
                       </section>
                     )}
                   </AnimateGenericFadeInOut>
+
+                  {/* Arrange section — visible whenever a field is selected */}
+                  <AnimateGenericFadeInOut key={`arrange-field-${editorFields.selectedField?.formId ?? 'none'}`}>
+                    {selectedField &&
+                      (() => {
+                        const currentPageFields = sortFieldsByStackOrder(
+                          editorFields.localFields.filter(
+                            (field) =>
+                              field.page === selectedField.page &&
+                              field.envelopeItemId === selectedField.envelopeItemId,
+                          ),
+                        );
+
+                        const layerIndex = currentPageFields.findIndex(
+                          (field) => field.formId === selectedField.formId,
+                        );
+
+                        if (layerIndex === -1) {
+                          return null;
+                        }
+
+                        return (
+                          <EditorArrangeSection
+                            layerNumber={layerIndex + 1}
+                            totalLayers={currentPageFields.length}
+                            onMove={(direction) => editorFields.moveFieldsByFormId([selectedField.formId], direction)}
+                          />
+                        );
+                      })()}
+                  </AnimateGenericFadeInOut>
                 </TabsContent>
 
                 {/* Contents tab */}
@@ -647,6 +720,47 @@ export const EnvelopeEditorFieldsPage = () => {
                           </div>
                         </section>
                       )}
+                    </AnimateGenericFadeInOut>
+
+                    {/* Arrange section — visible whenever a content is selected */}
+                    <AnimateGenericFadeInOut
+                      key={`arrange-content-${editorContents.selectedContent?.formId ?? 'none'}`}
+                    >
+                      {selectedContent &&
+                        (() => {
+                          const currentPageContents = sortContentsForRender(
+                            editorContents.localContents
+                              .filter(
+                                (content) =>
+                                  content.contentMeta.page === selectedContent.contentMeta.page &&
+                                  content.envelopeItemId === selectedContent.envelopeItemId,
+                              )
+                              .map((content) => ({
+                                formId: content.formId,
+                                id: getLocalContentOrderId(content),
+                                zIndex: content.contentMeta.zIndex,
+                              })),
+                            (content) => content.zIndex,
+                          );
+
+                          const layerIndex = currentPageContents.findIndex(
+                            (content) => content.formId === selectedContent.formId,
+                          );
+
+                          if (layerIndex === -1) {
+                            return null;
+                          }
+
+                          return (
+                            <EditorArrangeSection
+                              layerNumber={layerIndex + 1}
+                              totalLayers={currentPageContents.length}
+                              onMove={(direction) =>
+                                editorContents.moveContentsByFormId([selectedContent.formId], direction)
+                              }
+                            />
+                          );
+                        })()}
                     </AnimateGenericFadeInOut>
                   </TabsContent>
                 )}

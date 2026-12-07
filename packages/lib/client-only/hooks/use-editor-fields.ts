@@ -1,5 +1,6 @@
 import type { TEditorEnvelope } from '@documenso/lib/types/envelope-editor';
 import { ZFieldMetaSchema } from '@documenso/lib/types/field-meta';
+import { compareFieldsByStackOrder } from '@documenso/lib/utils/fields';
 import { clampPercentageBox } from '@documenso/lib/utils/geometry';
 import type { Field } from '@prisma/client';
 import { FieldType } from '@prisma/client';
@@ -7,6 +8,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import { EDITOR_DUPLICATE_ITEM_OFFSET } from '../../constants/envelope-editor';
 import { createLocalFormId, getOtherPageNumbers, useEditorFormArray } from './use-editor-form-array';
+import { type LayerDirection, reorderByDirection, useEditorHistory } from './use-editor-history';
 
 export const ZLocalFieldSchema = z.object({
   // This is the actual ID of the field if created.
@@ -38,15 +40,15 @@ type EditorFieldsProps = {
    * instead of waiting for the autosave debounce.
    */
   handleFieldsFlush?: () => Promise<void>;
+
+  onHistoryRecord?: () => void;
 };
 
-/** Maximum number of undo steps kept in memory. */
-const MAX_HISTORY_SIZE = 50;
-
-const serializeFields = (fields: TLocalField[]) => JSON.stringify(fields.map(({ formId: _formId, ...field }) => field));
+const serializeFields = (fields: TLocalField[]) =>
+  JSON.stringify(fields.map(({ formId: _formId, id: _id, ...field }) => field));
 
 /** Layering direction for field stacking order. Higher `order` paints on top. */
-export type FieldLayerDirection = 'front' | 'back' | 'forward' | 'backward';
+export type FieldLayerDirection = LayerDirection;
 
 /** Renumber stacking order sequentially from the array position. */
 export const renumberFieldOrder = (fields: TLocalField[]): TLocalField[] =>
@@ -61,46 +63,21 @@ export const reorderFieldsByDirection = (
   formIds: string[],
   direction: FieldLayerDirection,
 ): TLocalField[] | null => {
-  const selected = new Set(formIds);
-  const moving = fields.filter((field) => selected.has(field.formId));
+  const reordered = reorderByDirection(fields, formIds, direction);
 
-  if (moving.length === 0) {
-    return null;
-  }
-
-  let next: TLocalField[];
-
-  if (direction === 'front' || direction === 'back') {
-    const rest = fields.filter((field) => !selected.has(field.formId));
-    next = direction === 'front' ? [...rest, ...moving] : [...moving, ...rest];
-  } else {
-    next = [...fields];
-    const indices = moving.map((field) => next.findIndex((item) => item.formId === field.formId));
-    const ordered = direction === 'forward' ? [...indices].sort((a, b) => b - a) : [...indices].sort((a, b) => a - b);
-
-    for (const index of ordered) {
-      const neighbour = direction === 'forward' ? index + 1 : index - 1;
-
-      if (neighbour < 0 || neighbour >= next.length || selected.has(next[neighbour].formId)) {
-        continue;
-      }
-
-      [next[index], next[neighbour]] = [next[neighbour], next[index]];
-    }
-  }
-
-  return renumberFieldOrder(next);
+  return reordered ? renumberFieldOrder(reordered) : null;
 };
 
 type UseEditorFieldsResponse = {
   localFields: TLocalField[];
   isDirty: boolean;
-  markSaved: () => void;
+  markSaved: (fields?: TLocalField[]) => void;
 
   undo: () => void;
   redo: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  clearHistoryFuture: () => void;
 
   // Selected field
   selectedField: TLocalField | undefined;
@@ -113,6 +90,7 @@ type UseEditorFieldsResponse = {
   updateFieldByFormId: (formId: string, updates: Partial<TLocalField>) => void;
   duplicateField: (field: TLocalField) => TLocalField;
   duplicateFieldToAllPages: (field: TLocalField) => TLocalField[];
+  moveFieldsByFormId: (formIds: string[], direction: FieldLayerDirection) => void;
 
   // Field utilities
   getFieldByFormId: (formId: string) => TLocalField | undefined;
@@ -128,16 +106,10 @@ export const useEditorFields = ({
   envelope,
   handleFieldsUpdate,
   handleFieldsFlush,
+  onHistoryRecord,
 }: EditorFieldsProps): UseEditorFieldsResponse => {
   const [selectedRecipientId, setSelectedRecipientId] = useState<number | null>(null);
-
-  const historyPastRef = useRef<TLocalField[][]>([]);
-  const historyFutureRef = useRef<TLocalField[][]>([]);
-  const lastSnapshotRef = useRef<TLocalField[] | null>(null);
-  const savedSerializedRef = useRef<string | null>(null);
-  const [isDirty, setIsDirty] = useState(false);
-  const [, setHistoryVersion] = useState(0);
-  const bumpHistory = () => setHistoryVersion((version) => version + 1);
+  const recordHistoryRef = useRef<((nextFields: TLocalField[]) => void) | null>(null);
 
   const fieldsArray = useEditorFormArray<TLocalField, Field>({
     schema: ZLocalFieldSchema,
@@ -156,29 +128,30 @@ export const useEditorFields = ({
       fieldMeta: field.fieldMeta ? ZFieldMetaSchema.parse(field.fieldMeta) : undefined,
     }),
     onChange: (getFields) => {
-      const nextFields = structuredClone(getFields());
-
-      if (lastSnapshotRef.current) {
-        historyPastRef.current = [...historyPastRef.current.slice(-(MAX_HISTORY_SIZE - 1)), lastSnapshotRef.current];
-        historyFutureRef.current = [];
-        bumpHistory();
-      }
-
-      lastSnapshotRef.current = nextFields;
-      setIsDirty(savedSerializedRef.current !== null && serializeFields(nextFields) !== savedSerializedRef.current);
-
+      recordHistoryRef.current?.(getFields());
       handleFieldsUpdate(getFields);
     },
   });
 
   const { getItems, replaceItems } = fieldsArray;
 
-  if (lastSnapshotRef.current === null) {
-    const initialFields = structuredClone(getItems());
+  const onRestore = useCallback(
+    (getRestoredItems: () => TLocalField[]) => {
+      void handleFieldsUpdate(getRestoredItems);
+      void handleFieldsFlush?.();
+    },
+    [handleFieldsFlush, handleFieldsUpdate],
+  );
 
-    lastSnapshotRef.current = initialFields;
-    savedSerializedRef.current = serializeFields(initialFields);
-  }
+  const history = useEditorHistory<TLocalField>({
+    getItems,
+    replaceItems,
+    serializeItems: serializeFields,
+    onRestore,
+    onRecord: onHistoryRecord,
+  });
+
+  recordHistoryRef.current = history.recordChange;
 
   const setSelectedRecipient = useCallback(
     (recipientId: number | null) => {
@@ -225,7 +198,56 @@ export const useEditorFields = ({
 
   const setFieldId = (formId: string, id: number) => {
     fieldsArray.updateByFormId(formId, (field) => ({ ...field, id }), { shouldTriggerChange: false });
+    history.syncSnapshotWithoutHistory();
   };
+
+  const moveFieldsByFormId = useCallback(
+    (formIds: string[], direction: FieldLayerDirection) => {
+      const currentFields = getItems();
+      const selectedSet = new Set(formIds);
+      const selectedFields = currentFields.filter((field) => selectedSet.has(field.formId));
+
+      if (selectedFields.length === 0) {
+        return;
+      }
+
+      const sortedFields = [...currentFields].sort(compareFieldsByStackOrder);
+      const targetPages = new Set(selectedFields.map((field) => `${field.envelopeItemId}:${field.page}`));
+
+      for (const pageKey of targetPages) {
+        const pageIndices: number[] = [];
+        const pageFields: TLocalField[] = [];
+
+        sortedFields.forEach((field, index) => {
+          if (`${field.envelopeItemId}:${field.page}` === pageKey) {
+            pageIndices.push(index);
+            pageFields.push(field);
+          }
+        });
+
+        const reorderedPageFields = reorderByDirection(pageFields, formIds, direction);
+
+        if (!reorderedPageFields) {
+          continue;
+        }
+
+        pageIndices.forEach((targetIndex, offset) => {
+          sortedFields[targetIndex] = reorderedPageFields[offset];
+        });
+      }
+
+      const next = renumberFieldOrder(sortedFields);
+      const previousOrderByFormId = new Map(currentFields.map((field) => [field.formId, field.order]));
+      const hasOrderChanged = next.some((field) => previousOrderByFormId.get(field.formId) !== field.order);
+
+      if (!hasOrderChanged) {
+        return;
+      }
+
+      replaceItems(next, { shouldTriggerChange: true });
+    },
+    [getItems, replaceItems],
+  );
 
   const updateFieldByFormId = useCallback(
     (formId: string, updates: Partial<TLocalField>) => {
@@ -275,63 +297,12 @@ export const useEditorFields = ({
     [fieldsArray.appendItems, getMaxFieldOrder],
   );
 
-  const markSaved = useCallback(() => {
-    savedSerializedRef.current = serializeFields(getItems());
-    setIsDirty(false);
-  }, [getItems]);
-
-  const applyHistorySnapshot = useCallback(
-    (snapshot: TLocalField[]) => {
-      replaceItems(structuredClone(snapshot));
-      lastSnapshotRef.current = structuredClone(snapshot);
-      setIsDirty(savedSerializedRef.current !== null && serializeFields(snapshot) !== savedSerializedRef.current);
-      void handleFieldsUpdate(getItems);
-      void handleFieldsFlush?.();
-    },
-    [getItems, handleFieldsFlush, handleFieldsUpdate, replaceItems],
-  );
-
-  const undo = useCallback(() => {
-    if (historyPastRef.current.length === 0) {
-      return;
-    }
-
-    const snapshot = historyPastRef.current[historyPastRef.current.length - 1];
-    historyPastRef.current = historyPastRef.current.slice(0, -1);
-    historyFutureRef.current = [...historyFutureRef.current, structuredClone(getItems())];
-    bumpHistory();
-
-    applyHistorySnapshot(snapshot);
-  }, [applyHistorySnapshot, getItems]);
-
-  const redo = useCallback(() => {
-    if (historyFutureRef.current.length === 0) {
-      return;
-    }
-
-    const snapshot = historyFutureRef.current[historyFutureRef.current.length - 1];
-    historyFutureRef.current = historyFutureRef.current.slice(0, -1);
-    historyPastRef.current = [...historyPastRef.current.slice(-(MAX_HISTORY_SIZE - 1)), structuredClone(getItems())];
-    bumpHistory();
-
-    applyHistorySnapshot(snapshot);
-  }, [applyHistorySnapshot, getItems]);
-
   const resetFormWithHistory = useCallback(
     (fields?: Field[]) => {
-      historyPastRef.current = [];
-      historyFutureRef.current = [];
-      bumpHistory();
-
       fieldsArray.resetForm(fields);
-
-      const nextFields = structuredClone(getItems());
-
-      lastSnapshotRef.current = nextFields;
-      savedSerializedRef.current = serializeFields(nextFields);
-      setIsDirty(false);
+      history.resetHistory(getItems());
     },
-    [fieldsArray.resetForm, getItems],
+    [fieldsArray.resetForm, getItems, history.resetHistory],
   );
 
   const selectedRecipient = useMemo(() => {
@@ -341,14 +312,15 @@ export const useEditorFields = ({
   return {
     // Core state
     localFields: fieldsArray.items,
-    isDirty,
-    markSaved,
+    isDirty: history.isDirty,
+    markSaved: history.markSaved,
 
     // History
-    undo,
-    redo,
-    canUndo: historyPastRef.current.length > 0,
-    canRedo: historyFutureRef.current.length > 0,
+    undo: history.undo,
+    redo: history.redo,
+    canUndo: history.canUndo,
+    canRedo: history.canRedo,
+    clearHistoryFuture: history.clearFuture,
 
     // Field operations
     addField,
@@ -357,6 +329,7 @@ export const useEditorFields = ({
     updateFieldByFormId,
     duplicateField,
     duplicateFieldToAllPages,
+    moveFieldsByFormId,
 
     // Field utilities
     getFieldByFormId: fieldsArray.findItem,
