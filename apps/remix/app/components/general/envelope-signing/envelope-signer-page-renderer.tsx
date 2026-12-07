@@ -10,7 +10,6 @@ import { isBase64Image } from '@documenso/lib/constants/signatures';
 import type { TRecipientActionAuth } from '@documenso/lib/types/document-auth';
 import type { TEnvelope } from '@documenso/lib/types/envelope';
 import { ZFullFieldSchema } from '@documenso/lib/types/field';
-import { renderStaticContents } from '@documenso/lib/universal/content-renderer/render-static-contents';
 import {
   type TDateFieldMeta,
   type TDropdownFieldMeta,
@@ -21,6 +20,7 @@ import {
   ZNumberFieldMeta,
   ZTextFieldMeta,
 } from '@documenso/lib/types/field-meta';
+import { renderStaticContents } from '@documenso/lib/universal/content-renderer/render-static-contents';
 import {
   createFieldCanvasStyleCache,
   type FieldCanvasStyleCache,

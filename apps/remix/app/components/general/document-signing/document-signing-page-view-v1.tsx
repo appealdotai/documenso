@@ -14,8 +14,6 @@ import type { CompletedField } from '@documenso/lib/types/fields';
 import { isFieldUnsignedAndRequired } from '@documenso/lib/utils/advanced-fields-helpers';
 import { getDocumentDataUrlForPdfViewer } from '@documenso/lib/utils/envelope-download';
 import { validateFieldsInserted } from '@documenso/lib/utils/fields';
-import { isSignatureFieldType } from '@documenso/prisma/guards/is-signature-field';
-import type { FieldWithSignature } from '@documenso/prisma/types/field-with-signature';
 import type { FieldWithSignatureAndFieldMeta } from '@documenso/prisma/types/field-with-signature-and-fieldmeta';
 import type { RecipientWithFields } from '@documenso/prisma/types/recipient-with-fields';
 import { trpc } from '@documenso/trpc/react';
@@ -104,12 +102,6 @@ export const DocumentSigningPageViewV1 = ({
   const isSubmitting = isPending || isSuccess;
 
   const fieldsRequiringValidation = useMemo(() => fields.filter(isFieldUnsignedAndRequired), [fields]);
-
-  const recipientSignatureFields = useMemo(() => {
-    return fields.filter(
-      (field) => field.recipientId === recipient.id && isSignatureFieldType(field.type),
-    ) as FieldWithSignature[];
-  }, [fields, recipient.id]);
 
   const fieldsValidated = () => {
     validateFieldsInserted(fieldsRequiringValidation);
@@ -384,7 +376,6 @@ export const DocumentSigningPageViewV1 = ({
                   <DocumentSigningSignatureField
                     key={field.id}
                     field={field}
-                    recipientSignatureFields={recipientSignatureFields}
                     typedSignatureEnabled={documentMeta?.typedSignatureEnabled}
                     uploadSignatureEnabled={documentMeta?.uploadSignatureEnabled}
                     drawSignatureEnabled={documentMeta?.drawSignatureEnabled}

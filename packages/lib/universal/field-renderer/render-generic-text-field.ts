@@ -49,8 +49,6 @@ const upsertFieldText = (field: FieldToRender, options: RenderFieldElementOption
   const textX = 0;
   const textY = 0;
   const textFontSize = resolveFieldFontSize(fieldMeta);
-  const textFontFamily =
-    fieldMeta?.type === 'text' ? resolveFieldFontFamily(fieldMeta.fontFamily) : konvaTextFontFamily;
   const textFontStyle = fieldMeta?.type === 'text' ? resolveFieldFontStyle(fieldMeta) : 'normal';
   const textDecoration = fieldMeta?.type === 'text' && fieldMeta.underline ? 'underline' : '';
 
@@ -160,7 +158,12 @@ const upsertFieldText = (field: FieldToRender, options: RenderFieldElementOption
     }
   }
 
-  const textFontFamily = isHandwriting ? getSignatureFontFamily(textToRender) : konvaTextFontFamily;
+  const textFontFamily =
+    fieldMeta?.type === 'text'
+      ? resolveFieldFontFamily(fieldMeta.fontFamily)
+      : isHandwriting
+        ? getSignatureFontFamily(textToRender)
+        : konvaTextFontFamily;
 
   const overflowLayout = calculateOverflowLayout({
     overflowMode: resolveFieldOverflowMode(fieldMeta),
@@ -213,7 +216,6 @@ const upsertFieldText = (field: FieldToRender, options: RenderFieldElementOption
     textVerticalAlign,
     textLineHeight,
     textLetterSpacing,
-    textFontFamily,
     textFontStyle,
   };
 };
@@ -247,7 +249,6 @@ export const renderGenericTextFieldElement = (field: FieldToRender, options: Ren
     textVerticalAlign,
     textLineHeight,
     textLetterSpacing,
-    textFontFamily,
     textFontStyle,
   } = upsertFieldText(field, options);
 

@@ -223,12 +223,6 @@ export const run = async ({ payload, io }: { payload: TSealDocumentJobDefinition
 
       const envelopeItemFields = originalEnvelopeItem.field.slice().sort((a, b) => a.order - b.order || a.id - b.id);
 
-      if (!originalEnvelopeItem) {
-        throw new Error(`Envelope item fields not found for envelope item ${envelopeItem.id}`);
-      }
-
-      const envelopeItemFields = originalEnvelopeItem.field;
-
       // Contents are inserted into the PDF when the envelope is sent, so the
       // current bytes already carry them and must not be drawn again. Only a
       // reseal starts over from the `initialData` and has to reinsert them.

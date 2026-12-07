@@ -79,11 +79,13 @@ export const applyEnvelopeItemPageOperationsService = async ({
     data: envelopeItem.documentData.initialData,
   });
 
-  const importPdf = importFile
+  const importPdfResult = importFile
     ? await normalizePdf(Buffer.from(await importFile.arrayBuffer()), {
         flattenForm: true,
       })
     : undefined;
+
+  const importPdf = importPdfResult?.pdf;
 
   const { pdf: transformedPdf, pageMap } = await applyEnvelopeItemPageOperations({
     sourcePdf,
@@ -108,7 +110,7 @@ export const applyEnvelopeItemPageOperationsService = async ({
     flattenForm: envelope.type !== EnvelopeType.TEMPLATE,
   });
 
-  const normalizedPdfBytes = new Uint8Array(normalizedPdf);
+  const normalizedPdfBytes = new Uint8Array(normalizedPdf.pdf);
 
   const { documentData: newDocumentData, filePageCount } = await putPdfFileServerSide({
     name: envelopeItem.title.endsWith('.pdf') ? envelopeItem.title : `${envelopeItem.title}.pdf`,

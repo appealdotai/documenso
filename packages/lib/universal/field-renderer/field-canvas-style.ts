@@ -41,6 +41,8 @@ export const getFieldCanvasStyleCacheKey = (field: FieldToRender) => {
   return `${field.type}:${field.inserted}:${field.fieldMeta?.readOnly ?? false}:${field.isValidating ?? false}:${field.isEditing ?? false}:${isRequired ? 'required' : 'optional'}:${isFieldBackgroundVisible(field.fieldMeta) ? 'bg' : 'nobg'}${shapeKey}`;
 };
 
+export const TRANSPARENT_COLOR = KONVA_TRANSPARENT_FILL;
+
 export const getPixelValue = (value: string) => {
   const parsedValue = Number.parseFloat(value);
 

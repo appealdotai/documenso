@@ -2,10 +2,8 @@ import { DEFAULT_RECT_BACKGROUND, getRecipientColorStyles } from '@documenso/ui/
 import Konva from 'konva';
 
 import { isFieldBackgroundVisible, type TFieldFontFamily } from '../../types/field-meta';
-import { TRANSPARENT_COLOR } from './field-canvas-style';
+import { resolvePrimaryColor, TRANSPARENT_COLOR } from './field-canvas-style';
 import type { FieldCanvasStyle, FieldToRender, RenderFieldElementOptions } from './field-renderer';
-import { resolvePrimaryColor } from './field-canvas-style';
-import type { FieldToRender, RenderFieldElementOptions } from './field-renderer';
 import { calculateFieldPosition } from './field-renderer';
 
 const NOTO_SANS_FALLBACK_FONT_FAMILY =

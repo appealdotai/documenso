@@ -53,8 +53,8 @@ import {
 } from '../../utils/document-auth';
 import type { EnvelopeIdOptions } from '../../utils/envelope';
 import { mapSecondaryIdToTemplateId } from '../../utils/envelope';
-import { getFieldInsertedStatus } from '../../utils/fields';
 import { buildEnvelopeContentCopyData } from '../../utils/envelope-content';
+import { getFieldInsertedStatus } from '../../utils/fields';
 import { buildTeamWhereQuery } from '../../utils/teams';
 import { getEnvelopeWhereInput } from '../envelope/get-envelope-by-id';
 import { incrementDocumentId } from '../envelope/increment-id';

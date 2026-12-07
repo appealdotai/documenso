@@ -277,11 +277,7 @@ const VirtualizedPageList = ({
     contentRef,
     itemCount: numPages,
     itemSize: (index, width) =>
-      getPageItemSize(
-        pages[index],
-        getDisplayWidth(Math.max(width - rulerSize, 1), zoom, maxPageWidth),
-        rulerSize,
-      ),
+      getPageItemSize(pages[index], getDisplayWidth(Math.max(width - rulerSize, 1), zoom, maxPageWidth), rulerSize),
     overscan: 5,
   });
 
