@@ -316,6 +316,7 @@ export const EnvelopeEditorProvider = ({
   }, [isAutoSaveEnabled]);
 
   const setIsAutoSaveEnabled = useCallback((enabled: boolean) => {
+    isAutoSaveEnabledRef.current = enabled;
     _setIsAutoSaveEnabled(enabled);
 
     try {
@@ -430,55 +431,59 @@ export const EnvelopeEditorProvider = ({
     flush: flushSetRecipients,
     abort: abortSetRecipients,
     isPending: isRecipientsMutationPending,
-  } = useEnvelopeAutosave(async (localRecipients: SetRecipientsPayload) => {
-    try {
-      let recipients: TEditorEnvelope['recipients'] = [];
+  } = useEnvelopeAutosave(
+    async (localRecipients: SetRecipientsPayload) => {
+      try {
+        let recipients: TEditorEnvelope['recipients'] = [];
 
-      const currentEnvelope = getEnvelope();
+        const currentEnvelope = getEnvelope();
 
-      if (!isEmbedded) {
-        const response = await setRecipientsMutation.mutateAsync({
-          envelopeId: currentEnvelope.id,
-          envelopeType: currentEnvelope.type,
-          recipients: withKnownRecipientIds(localRecipients),
+        if (!isEmbedded) {
+          const response = await setRecipientsMutation.mutateAsync({
+            envelopeId: currentEnvelope.id,
+            envelopeType: currentEnvelope.type,
+            recipients: withKnownRecipientIds(localRecipients),
+          });
+
+          recipients = response.data;
+
+          rememberCreatedRecipientIds(response.data);
+        } else {
+          recipients = mapLocalRecipientsToRecipients({ envelope: currentEnvelope, localRecipients });
+        }
+
+        setEnvelope((prev) => ({
+          ...prev,
+          recipients,
+          fields: prev.fields.filter((field) => recipients.some((recipient) => recipient.id === field.recipientId)),
+        }));
+
+        // Reset the local fields to ensure deleted recipient fields are removed.
+        editorFields.resetForm(getEnvelope().fields);
+
+        setAutosaveError(false);
+      } catch (err) {
+        console.error(err);
+
+        analytics.captureException(err, {
+          source: isEmbedded ? 'embed' : 'editor',
+          location: 'autosave_recipients',
+          envelopeId: envelope.id,
         });
 
-        recipients = response.data;
+        setAutosaveError(true);
 
-        rememberCreatedRecipientIds(response.data);
-      } else {
-        recipients = mapLocalRecipientsToRecipients({ envelope: currentEnvelope, localRecipients });
+        toast({
+          title: t`Save failed`,
+          description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
+          variant: 'destructive',
+          duration: 7500,
+        });
       }
-
-      setEnvelope((prev) => ({
-        ...prev,
-        recipients,
-        fields: prev.fields.filter((field) => recipients.some((recipient) => recipient.id === field.recipientId)),
-      }));
-
-      // Reset the local fields to ensure deleted recipient fields are removed.
-      editorFields.resetForm(getEnvelope().fields);
-
-      setAutosaveError(false);
-    } catch (err) {
-      console.error(err);
-
-      analytics.captureException(err, {
-        source: isEmbedded ? 'embed' : 'editor',
-        location: 'autosave_recipients',
-        envelopeId: envelope.id,
-      });
-
-      setAutosaveError(true);
-
-      toast({
-        title: t`Save failed`,
-        description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
-        variant: 'destructive',
-        duration: 7500,
-      });
-    }
-  }, 1000);
+    },
+    1000,
+    isAutoSaveEnabled,
+  );
 
   const setRecipientsDebounced = (localRecipients: SetRecipientsPayload) => {
     if (!isAutoSaveEnabledRef.current) {
@@ -503,64 +508,68 @@ export const EnvelopeEditorProvider = ({
     flush: flushSetFields,
     abort: abortSetFields,
     isPending: isFieldsMutationPending,
-  } = useEnvelopeAutosave(async (localFields: TLocalField[]) => {
-    try {
-      let fields: TSetEnvelopeFieldsResponse['data'] = [];
+  } = useEnvelopeAutosave(
+    async (localFields: TLocalField[]) => {
+      try {
+        let fields: TSetEnvelopeFieldsResponse['data'] = [];
 
-      const currentEnvelope = getEnvelope();
+        const currentEnvelope = getEnvelope();
 
-      if (!isEmbedded) {
-        const response = await setFieldsMutation.mutateAsync({
-          envelopeId: currentEnvelope.id,
-          envelopeType: currentEnvelope.type,
-          fields: localFields,
+        if (!isEmbedded) {
+          const response = await setFieldsMutation.mutateAsync({
+            envelopeId: currentEnvelope.id,
+            envelopeType: currentEnvelope.type,
+            fields: localFields,
+          });
+
+          fields = response.data;
+        } else {
+          fields = mapLocalFieldsToFields({ envelope: currentEnvelope, localFields });
+        }
+
+        setEnvelope((prev) => ({
+          ...prev,
+          fields,
+        }));
+
+        setAutosaveError(false);
+
+        // Insert the IDs into the local fields.
+        fields.forEach((field) => {
+          const localField = localFields.find((localField) => localField.formId === field.formId);
+
+          if (localField && !localField.id) {
+            localField.id = field.id;
+
+            editorFields.setFieldId(localField.formId, field.id);
+          }
         });
 
-        fields = response.data;
-      } else {
-        fields = mapLocalFieldsToFields({ envelope: currentEnvelope, localFields });
-      }
-
-      setEnvelope((prev) => ({
-        ...prev,
-        fields,
-      }));
-
-      setAutosaveError(false);
-
-      // Insert the IDs into the local fields.
-      fields.forEach((field) => {
-        const localField = localFields.find((localField) => localField.formId === field.formId);
-
-        if (localField && !localField.id) {
-          localField.id = field.id;
-
-          editorFields.setFieldId(localField.formId, field.id);
+        if (isAutoSaveEnabledRef.current) {
+          editorFields.markSaved(localFields);
         }
-      });
+      } catch (err) {
+        console.error(err);
 
-      if (isAutoSaveEnabledRef.current) {
-        editorFields.markSaved(localFields);
+        analytics.captureException(err, {
+          source: isEmbedded ? 'embed' : 'editor',
+          location: 'autosave_fields',
+          envelopeId: envelope.id,
+        });
+
+        setAutosaveError(true);
+
+        toast({
+          title: t`Save failed`,
+          description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
+          variant: 'destructive',
+          duration: 7500,
+        });
       }
-    } catch (err) {
-      console.error(err);
-
-      analytics.captureException(err, {
-        source: isEmbedded ? 'embed' : 'editor',
-        location: 'autosave_fields',
-        envelopeId: envelope.id,
-      });
-
-      setAutosaveError(true);
-
-      toast({
-        title: t`Save failed`,
-        description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
-        variant: 'destructive',
-        duration: 7500,
-      });
-    }
-  }, 2000);
+    },
+    2000,
+    isAutoSaveEnabled,
+  );
 
   const setFieldsAsync = async (localFields: TLocalField[]) => {
     setFieldsDebounced(localFields);
@@ -572,78 +581,82 @@ export const EnvelopeEditorProvider = ({
     flush: flushSetContents,
     abort: abortSetContents,
     isPending: isContentsMutationPending,
-  } = useEnvelopeAutosave(async (localContents: TLocalContent[]) => {
-    try {
-      let contents: TEditorEnvelopeContentWithFormId[] = [];
+  } = useEnvelopeAutosave(
+    async (localContents: TLocalContent[]) => {
+      try {
+        let contents: TEditorEnvelopeContentWithFormId[] = [];
 
-      const currentEnvelope = getEnvelope();
+        const currentEnvelope = getEnvelope();
 
-      if (!isEmbedded) {
-        const response = await setContentsMutation.mutateAsync({
-          envelopeId: currentEnvelope.id,
-          contents: localContents.map((content) => ({
-            id: content.id,
-            formId: content.formId,
-            envelopeItemId: content.envelopeItemId,
-            contentMeta: content.contentMeta,
-            dataContentId: content.dataContentId,
-          })),
-        });
+        if (!isEmbedded) {
+          const response = await setContentsMutation.mutateAsync({
+            envelopeId: currentEnvelope.id,
+            contents: localContents.map((content) => ({
+              id: content.id,
+              formId: content.formId,
+              envelopeItemId: content.envelopeItemId,
+              contentMeta: content.contentMeta,
+              dataContentId: content.dataContentId,
+            })),
+          });
 
-        contents = response.data;
-      } else {
-        contents = mapLocalContentsToContents({ envelope: currentEnvelope, localContents });
-      }
-
-      setEnvelope((prev) => ({
-        ...prev,
-        contents,
-      }));
-
-      setAutosaveError(false);
-
-      contents.forEach((content) => {
-        const localContent = localContents.find((localContent) => localContent.formId === content.formId);
-
-        if (!localContent) {
-          return;
+          contents = response.data;
+        } else {
+          contents = mapLocalContentsToContents({ envelope: currentEnvelope, localContents });
         }
 
-        editorContents.setContentPersistedIds(
-          localContent.formId,
-          { id: content.id, dataContentId: content.dataContentId },
-          localContent.dataContentId,
-        );
-      });
+        setEnvelope((prev) => ({
+          ...prev,
+          contents,
+        }));
 
-      if (isAutoSaveEnabledRef.current) {
-        editorContents.markSaved(
-          localContents.map((localContent) => {
-            const persisted = contents.find((content) => content.formId === localContent.formId);
+        setAutosaveError(false);
 
-            return persisted ? { ...localContent, dataContentId: persisted.dataContentId } : localContent;
-          }),
-        );
+        contents.forEach((content) => {
+          const localContent = localContents.find((localContent) => localContent.formId === content.formId);
+
+          if (!localContent) {
+            return;
+          }
+
+          editorContents.setContentPersistedIds(
+            localContent.formId,
+            { id: content.id, dataContentId: content.dataContentId },
+            localContent.dataContentId,
+          );
+        });
+
+        if (isAutoSaveEnabledRef.current) {
+          editorContents.markSaved(
+            localContents.map((localContent) => {
+              const persisted = contents.find((content) => content.formId === localContent.formId);
+
+              return persisted ? { ...localContent, dataContentId: persisted.dataContentId } : localContent;
+            }),
+          );
+        }
+      } catch (err) {
+        console.error(err);
+
+        analytics.captureException(err, {
+          source: isEmbedded ? 'embed' : 'editor',
+          location: 'autosave_contents',
+          envelopeId: envelope.id,
+        });
+
+        setAutosaveError(true);
+
+        toast({
+          title: t`Save failed`,
+          description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
+          variant: 'destructive',
+          duration: 7500,
+        });
       }
-    } catch (err) {
-      console.error(err);
-
-      analytics.captureException(err, {
-        source: isEmbedded ? 'embed' : 'editor',
-        location: 'autosave_contents',
-        envelopeId: envelope.id,
-      });
-
-      setAutosaveError(true);
-
-      toast({
-        title: t`Save failed`,
-        description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
-        variant: 'destructive',
-        duration: 7500,
-      });
-    }
-  }, 2000);
+    },
+    2000,
+    isAutoSaveEnabled,
+  );
 
   /**
    * Handles debouncing the envelope updates to the server.
@@ -655,52 +668,56 @@ export const EnvelopeEditorProvider = ({
     flush: flushUpdateEnvelope,
     abort: abortUpdateEnvelope,
     isPending: isEnvelopeMutationPending,
-  } = useEnvelopeAutosave(async ({ data, meta }: UpdateEnvelopePayload) => {
-    try {
-      const response = !isEmbedded
-        ? await updateEnvelopeMutation.mutateAsync({
-            envelopeId: getEnvelope().id,
-            data,
-            meta,
-          })
-        : {};
+  } = useEnvelopeAutosave(
+    async ({ data, meta }: UpdateEnvelopePayload) => {
+      try {
+        const response = !isEmbedded
+          ? await updateEnvelopeMutation.mutateAsync({
+              envelopeId: getEnvelope().id,
+              data,
+              meta,
+            })
+          : {};
 
-      setEnvelope((prev) => ({
-        ...prev,
-        ...data,
-        authOptions: {
-          globalAccessAuth: data?.globalAccessAuth || [],
-          globalActionAuth: data?.globalActionAuth || [],
-        },
-        ...response,
-        documentMeta: {
-          ...prev.documentMeta,
-          ...meta,
-          // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
-          emailSettings: (meta?.emailSettings || null) as unknown as TDocumentEmailSettings | null,
-        },
-      }));
+        setEnvelope((prev) => ({
+          ...prev,
+          ...data,
+          authOptions: {
+            globalAccessAuth: data?.globalAccessAuth || [],
+            globalActionAuth: data?.globalActionAuth || [],
+          },
+          ...response,
+          documentMeta: {
+            ...prev.documentMeta,
+            ...meta,
+            // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
+            emailSettings: (meta?.emailSettings || null) as unknown as TDocumentEmailSettings | null,
+          },
+        }));
 
-      setAutosaveError(false);
-    } catch (err) {
-      console.error(err);
+        setAutosaveError(false);
+      } catch (err) {
+        console.error(err);
 
-      analytics.captureException(err, {
-        source: isEmbedded ? 'embed' : 'editor',
-        location: 'autosave_meta',
-        envelopeId: envelope.id,
-      });
+        analytics.captureException(err, {
+          source: isEmbedded ? 'embed' : 'editor',
+          location: 'autosave_meta',
+          envelopeId: envelope.id,
+        });
 
-      setAutosaveError(true);
+        setAutosaveError(true);
 
-      toast({
-        title: t`Save failed`,
-        description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
-        variant: 'destructive',
-        duration: 7500,
-      });
-    }
-  }, 1000);
+        toast({
+          title: t`Save failed`,
+          description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
+          variant: 'destructive',
+          duration: 7500,
+        });
+      }
+    },
+    1000,
+    isAutoSaveEnabled,
+  );
 
   const updateEnvelopeAsync = async (envelopeUpdates: UpdateEnvelopePayload) => {
     updateEnvelopeDebounced(envelopeUpdates);
@@ -931,10 +948,7 @@ export const EnvelopeEditorProvider = ({
 
   const discardChanges = async () => {
     // Clear queued data before flushing so stale local state is not sent.
-    abortSetRecipients();
-    abortSetFields();
-    abortSetContents();
-    abortUpdateEnvelope();
+    await Promise.all([abortSetRecipients(), abortSetFields(), abortSetContents(), abortUpdateEnvelope()]);
 
     if (isEmbedded) {
       resetForms();
