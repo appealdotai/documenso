@@ -182,36 +182,38 @@ export const ColorPicker = ({
           {...props}
         />
 
-        <HexColorInput
-          className="mt-4 h-10 rounded-md border bg-transparent px-3 py-2 text-sm disabled:pointer-events-none disabled:opacity-50"
-          color={inputColor}
-          onChange={onInputChange}
-          onBlur={onInputBlur}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              onInputBlur();
-            }
-          }}
-          disabled={disabled}
-          nonce={nonce}
-          alpha={enableAlpha}
-        />
+        <div className="mt-4 flex flex-col gap-3">
+          <HexColorInput
+            className="h-10 w-full rounded-md border bg-transparent px-3 py-2 text-sm disabled:pointer-events-none disabled:opacity-50"
+            color={inputColor}
+            onChange={onInputChange}
+            onBlur={onInputBlur}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                onInputBlur();
+              }
+            }}
+            disabled={disabled}
+            nonce={nonce}
+            alpha={enableAlpha}
+          />
 
-        {hasEyeDropper && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="mt-3 w-full gap-2"
-            disabled={disabled || isSampling}
-            title={t`Pick a color from the screen`}
-            onClick={() => void sampleColor()}
-          >
-            <PipetteIcon className="h-4 w-4" />
-            <Trans>Pick from screen</Trans>
-          </Button>
-        )}
+          {hasEyeDropper && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-full gap-2"
+              disabled={disabled || isSampling}
+              title={t`Pick a color from the screen`}
+              onClick={() => void sampleColor()}
+            >
+              <PipetteIcon className="h-4 w-4" />
+              <Trans>Pick from screen</Trans>
+            </Button>
+          )}
+        </div>
 
         {hasSamplingError && (
           <p role="alert" className="mt-2 text-destructive text-sm">
