@@ -1,5 +1,5 @@
 import { useCurrentEnvelopeEditor } from '@documenso/lib/client-only/providers/envelope-editor-provider';
-import { getEnvelopeItemPermissions, mapSecondaryIdToTemplateId } from '@documenso/lib/utils/envelope';
+import { getEnvelopeItemPermissions } from '@documenso/lib/utils/envelope';
 import { Badge } from '@documenso/ui/primitives/badge';
 import { Button } from '@documenso/ui/primitives/button';
 import { Separator } from '@documenso/ui/primitives/separator';
@@ -45,7 +45,10 @@ export default function EnvelopeEditorHeader() {
     relativePath,
     editorConfig,
     flushAutosave,
-    editorFields,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
     isAutoSaveEnabled,
     hasUnsavedChanges,
     saveNow,
@@ -118,7 +121,7 @@ export default function EnvelopeEditorHeader() {
           {/* Undo / Redo buttons — only shown on the Add Fields step where history
               is tracked, and only when auto-save is enabled (otherwise they live
               in the FloatingSaveBar) */}
-          {isAutoSaveEnabled && (editorFields.canUndo || editorFields.canRedo) && (
+          {isAutoSaveEnabled && (canUndo || canRedo) && (
             <>
               <div className="flex items-center gap-1">
                 <Button
@@ -126,9 +129,9 @@ export default function EnvelopeEditorHeader() {
                   variant="ghost"
                   size="sm"
                   className="h-7 w-7 p-0"
-                  disabled={!editorFields.canUndo}
+                  disabled={!canUndo}
                   title={t`Undo (Ctrl+Z)`}
-                  onClick={() => editorFields.undo()}
+                  onClick={() => undo()}
                 >
                   <Undo2Icon className="h-4 w-4" />
                 </Button>
@@ -138,9 +141,9 @@ export default function EnvelopeEditorHeader() {
                   variant="ghost"
                   size="sm"
                   className="h-7 w-7 p-0"
-                  disabled={!editorFields.canRedo}
+                  disabled={!canRedo}
                   title={t`Redo (Ctrl+Shift+Z)`}
-                  onClick={() => editorFields.redo()}
+                  onClick={() => redo()}
                 >
                   <Redo2Icon className="h-4 w-4" />
                 </Button>
@@ -294,7 +297,6 @@ export default function EnvelopeEditorHeader() {
               <>
                 <TemplateUseDialog
                   envelopeId={envelope.id}
-                  templateId={mapSecondaryIdToTemplateId(envelope.secondaryId)}
                   templateSigningOrder={envelope.documentMeta?.signingOrder}
                   recipients={envelope.recipients}
                   documentRootPath={relativePath.documentRootPath}

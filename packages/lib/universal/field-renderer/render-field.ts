@@ -14,9 +14,6 @@ import { renderRadioFieldElement } from './render-radio-field';
 import { renderShapeFieldElement } from './render-shape-field';
 import { renderSignatureFieldElement } from './render-signature-field';
 
-export const MIN_FIELD_HEIGHT_PX = 12;
-export const MIN_FIELD_WIDTH_PX = 36;
-
 type RenderFieldOptions = {
   field: FieldToRender;
   pageLayer: Konva.Layer;

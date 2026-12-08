@@ -2,7 +2,7 @@ import { DEFAULT_RECT_BACKGROUND, getRecipientColorStyles } from '@documenso/ui/
 import Konva from 'konva';
 
 import { isFieldBackgroundVisible, type TFieldFontFamily } from '../../types/field-meta';
-import { TRANSPARENT_COLOR } from './field-canvas-style';
+import { resolvePrimaryColor, TRANSPARENT_COLOR } from './field-canvas-style';
 import type { FieldCanvasStyle, FieldToRender, RenderFieldElementOptions } from './field-renderer';
 import { calculateFieldPosition } from './field-renderer';
 
@@ -338,7 +338,7 @@ export const createSpinner = ({ fieldWidth, fieldHeight }: { fieldWidth: number;
     outerRadius: spinnerSize / 2,
     angle: 270,
     rotation: 0,
-    fill: 'rgba(122, 195, 85, 1)',
+    fill: resolvePrimaryColor() ?? 'rgba(122, 195, 85, 1)',
     lineCap: 'round',
   });
 

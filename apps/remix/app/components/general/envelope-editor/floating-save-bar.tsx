@@ -1,8 +1,17 @@
 import { useCurrentEnvelopeEditor } from '@documenso/lib/client-only/providers/envelope-editor-provider';
+import { cn } from '@documenso/ui/lib/utils';
 import { Button } from '@documenso/ui/primitives/button';
 import { Trans, useLingui } from '@lingui/react/macro';
 import { CheckIcon, Redo2Icon, RotateCcwIcon, Undo2Icon, XIcon } from 'lucide-react';
 import { useState } from 'react';
+
+type FloatingSaveBarProps = {
+  /**
+   * When true, sits above the PDF viewer's bottom toolbar (zoom, fields/contents
+   * visibility) so the two floating pills never overlap.
+   */
+  hasBottomToolbar?: boolean;
+};
 
 /**
  * Floating bottom bar shown when auto-save is disabled and there are unsaved
@@ -10,13 +19,12 @@ import { useState } from 'react';
  *
  * The outer wrapper has `pointer-events-none` so the transparent padding around
  * the pill never intercepts Konva canvas events.  The inner pill restores
- * `pointer-events-auto`.  All interactive elements use `onPointerDown` so they
- * respond on the first touch/click even when a canvas event is still in flight.
+ * `pointer-events-auto`.
  */
-export const FloatingSaveBar = () => {
+export const FloatingSaveBar = ({ hasBottomToolbar = false }: FloatingSaveBarProps) => {
   const { t } = useLingui();
 
-  const { saveNow, discardChanges, editorFields } = useCurrentEnvelopeEditor();
+  const { saveNow, discardChanges, undo, redo, canUndo, canRedo } = useCurrentEnvelopeEditor();
 
   const [isSaving, setIsSaving] = useState(false);
   const [isDiscarding, setIsDiscarding] = useState(false);
@@ -44,7 +52,12 @@ export const FloatingSaveBar = () => {
   return (
     // Outer wrapper: pointer-events-none keeps the transparent region from
     // swallowing canvas / Konva pointer events underneath.
-    <div className="pointer-events-none fixed right-0 bottom-6 left-0 z-50 flex justify-center">
+    <div
+      className={cn(
+        'pointer-events-none fixed right-0 left-0 z-50 flex justify-center transition-[bottom] duration-150',
+        hasBottomToolbar ? 'bottom-20' : 'bottom-6',
+      )}
+    >
       {/* Inner pill: pointer-events-auto restores interactivity only on the pill */}
       <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-border bg-background px-4 py-2 shadow-lg ring-1 ring-black/5 dark:ring-white/10">
         {/* Undo */}
@@ -53,11 +66,11 @@ export const FloatingSaveBar = () => {
           variant="ghost"
           size="sm"
           className="h-8 w-8 p-0"
-          disabled={!editorFields.canUndo || isBusy}
+          disabled={!canUndo || isBusy}
           title={t`Undo (Ctrl+Z)`}
           onClick={(e) => {
             e.stopPropagation();
-            editorFields.undo();
+            undo();
           }}
         >
           <Undo2Icon className="h-4 w-4" />
@@ -69,11 +82,11 @@ export const FloatingSaveBar = () => {
           variant="ghost"
           size="sm"
           className="h-8 w-8 p-0"
-          disabled={!editorFields.canRedo || isBusy}
+          disabled={!canRedo || isBusy}
           title={t`Redo (Ctrl+Shift+Z)`}
           onClick={(e) => {
             e.stopPropagation();
-            editorFields.redo();
+            redo();
           }}
         >
           <Redo2Icon className="h-4 w-4" />

@@ -1,7 +1,13 @@
+import type { LayerDirection } from '@documenso/lib/client-only/hooks/use-editor-history';
 import { cn } from '@documenso/ui/lib/utils';
+import { Button } from '@documenso/ui/primitives/button';
 import { Label } from '@documenso/ui/primitives/label';
+import { Separator } from '@documenso/ui/primitives/separator';
 import { Switch } from '@documenso/ui/primitives/switch';
-import type { LucideIcon } from 'lucide-react';
+import { msg } from '@lingui/core/macro';
+import { useLingui } from '@lingui/react';
+import { Trans } from '@lingui/react/macro';
+import { ArrowDownIcon, ArrowUpIcon, BringToFrontIcon, type LucideIcon, SendToBackIcon } from 'lucide-react';
 
 type SidebarRowProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
   icon: LucideIcon;
@@ -89,4 +95,95 @@ export function saveStatusText(autoSave: boolean, s: SaveState, now = new Date()
     return s.kind === 'dirty' ? 'Unsaved changes' : 'Auto-save is off';
   }
   return 'Saved just now';
+}
+
+type EditorArrangeSectionProps = {
+  layerNumber: number;
+  totalLayers: number;
+  onMove: (direction: LayerDirection) => void;
+};
+
+export function EditorArrangeSection({ layerNumber, totalLayers, onMove }: EditorArrangeSectionProps) {
+  const { _ } = useLingui();
+
+  const isAtTop = layerNumber >= totalLayers;
+  const isAtBottom = layerNumber <= 1;
+
+  return (
+    <section>
+      <Separator className="my-4" />
+
+      <div className="px-4">
+        <div className="mb-3 flex items-center justify-between">
+          <h3 className="font-semibold text-sm">
+            <Trans>Arrange</Trans>
+          </h3>
+
+          <span className="text-muted-foreground text-xs" aria-live="polite">
+            <Trans>
+              Layer {layerNumber} of {totalLayers}
+            </Trans>
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="w-full gap-1.5"
+            disabled={isAtTop}
+            title={_(msg`Bring to front`)}
+            onClick={() => onMove('front')}
+          >
+            <BringToFrontIcon className="h-3.5 w-3.5" />
+            <Trans>To front</Trans>
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="w-full gap-1.5"
+            disabled={isAtBottom}
+            title={_(msg`Send to back`)}
+            onClick={() => onMove('back')}
+          >
+            <SendToBackIcon className="h-3.5 w-3.5" />
+            <Trans>To back</Trans>
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="w-full gap-1.5"
+            disabled={isAtTop}
+            title={_(msg`Bring forward`)}
+            onClick={() => onMove('forward')}
+          >
+            <ArrowUpIcon className="h-3.5 w-3.5" />
+            <Trans>Forward</Trans>
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="w-full gap-1.5"
+            disabled={isAtBottom}
+            title={_(msg`Send backward`)}
+            onClick={() => onMove('backward')}
+          >
+            <ArrowDownIcon className="h-3.5 w-3.5" />
+            <Trans>Backward</Trans>
+          </Button>
+        </div>
+
+        <p className="mt-2 text-muted-foreground text-xs">
+          <Trans>Shortcuts: ⌥] forward, ⌥[ backward. Add ⇧ for front or back.</Trans>
+        </p>
+      </div>
+    </section>
+  );
 }

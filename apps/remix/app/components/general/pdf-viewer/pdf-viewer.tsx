@@ -8,7 +8,7 @@ import pMap from 'p-map';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.mjs?url';
 import type React from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { ScrollTarget } from '../virtual-list/use-virtual-list';
 import { useVirtualList } from '../virtual-list/use-virtual-list';
@@ -29,6 +29,10 @@ type LoadingState = 'loading' | 'loaded' | 'error';
 const LOW_RENDER_RESOLUTION = 1;
 const HIGH_RENDER_RESOLUTION = 2;
 const IDLE_RENDER_DELAY = 200;
+
+// 32px for the page number text and margins (my-2 = 8px * 2 + ~16px text) plus 2px
+// so the page outline ring (drawn outside the page box) does not touch neighbouring items.
+const PAGE_ITEM_EXTRA_HEIGHT = 34;
 
 export type PDFViewerProps = {
   className?: string;
@@ -54,6 +58,14 @@ export type PDFViewerProps = {
   onDocumentLoad?: () => void;
 
   /**
+   * Values above 1 can overflow the container horizontally, so the scroll
+   * parent should allow horizontal scrolling.
+   */
+  zoom?: number;
+
+  maxPageWidth?: number;
+
+  /**
    * Additional component to render next to the image, such as a Konva canvas
    * for rendering fields.
    */
@@ -71,6 +83,8 @@ export default function PDFViewer({
   data,
   scrollParentRef,
   onDocumentLoad,
+  zoom = 1,
+  maxPageWidth,
   customPageRenderer,
   showRulers = false,
   ...props
@@ -221,6 +235,8 @@ export default function PDFViewer({
           numPages={pages.length}
           pages={pages}
           pdf={pdfRef.current}
+          zoom={zoom}
+          maxPageWidth={maxPageWidth}
           customPageRenderer={customPageRenderer}
           showRulers={showRulers}
         />
@@ -235,6 +251,8 @@ type VirtualizedPageListProps = {
   pages: PageMeta[];
   numPages: number;
   pdf: pdfjsLib.PDFDocumentProxy;
+  zoom: number;
+  maxPageWidth?: number;
   customPageRenderer?: React.FunctionComponent<{ pageData: PageRenderData }>;
   showRulers?: boolean;
 };
@@ -245,6 +263,8 @@ const VirtualizedPageList = ({
   pages,
   numPages,
   pdf,
+  zoom,
+  maxPageWidth,
   customPageRenderer,
   showRulers = false,
 }: VirtualizedPageListProps) => {
@@ -256,23 +276,74 @@ const VirtualizedPageList = ({
     constraintRef,
     contentRef,
     itemCount: numPages,
-    itemSize: (index, width) => {
-      const pageMeta = pages[index];
-      const pageWidth = Math.max(width - rulerSize, 1);
-
-      // Calculate height based on aspect ratio and available width
-      const aspectRatio = pageMeta.height / pageMeta.width;
-      const scaledHeight = pageWidth * aspectRatio;
-
-      // Add 32px for the page number text and margins (my-2 = 8px * 2 + text height ~16px)
-      // Add additional 2px for the top and bottom borders.
-      // Add rulerSize for the top gutter when rulers are enabled.
-      return scaledHeight + rulerSize + 32 + 2;
-    },
+    itemSize: (index, width) =>
+      getPageItemSize(pages[index], getDisplayWidth(Math.max(width - rulerSize, 1), zoom, maxPageWidth), rulerSize),
     overscan: 5,
   });
 
+  const displayWidth = getDisplayWidth(Math.max(constraintWidth - rulerSize, 1), zoom, maxPageWidth);
+
   useScrollToPage(contentRef, scrollToItem);
+
+  const previousDisplayWidthRef = useRef<number | null>(null);
+
+  // Keeps the viewport's center point stable across zoom, otherwise zooming
+  // anchors to the top left of the content.
+  useLayoutEffect(() => {
+    if (constraintWidth <= rulerSize) {
+      previousDisplayWidthRef.current = null;
+      return;
+    }
+
+    const previousDisplayWidth = previousDisplayWidthRef.current;
+    previousDisplayWidthRef.current = displayWidth;
+
+    // The first measured width establishes the layout, not a zoom transition.
+    if (previousDisplayWidth === null || previousDisplayWidth === displayWidth || displayWidth === 0) {
+      return;
+    }
+
+    const contentEl = contentRef.current;
+    const scrollEl = scrollParentRef === 'window' ? document.scrollingElement : scrollParentRef.current;
+
+    if (!contentEl || !scrollEl) {
+      return;
+    }
+
+    const viewportHeight = scrollParentRef === 'window' ? window.innerHeight : scrollEl.clientHeight;
+
+    // Only depends on the content above the page list, which is unaffected by zoom.
+    const contentOffsetTop =
+      contentEl.getBoundingClientRect().top -
+      (scrollParentRef === 'window' ? 0 : scrollEl.getBoundingClientRect().top) +
+      scrollEl.scrollTop;
+
+    const oldMetrics = computePageMetrics(pages, previousDisplayWidth, rulerSize);
+    const newMetrics = computePageMetrics(pages, displayWidth, rulerSize);
+
+    const oldCenterY = Math.min(
+      Math.max(0, scrollEl.scrollTop + viewportHeight / 2 - contentOffsetTop),
+      oldMetrics.totalSize,
+    );
+
+    let pageIndex = 0;
+
+    for (let i = 0; i < pages.length; i += 1) {
+      if (oldMetrics.offsets[i] <= oldCenterY) {
+        pageIndex = i;
+      } else {
+        break;
+      }
+    }
+
+    const pageFraction =
+      oldMetrics.sizes[pageIndex] > 0 ? (oldCenterY - oldMetrics.offsets[pageIndex]) / oldMetrics.sizes[pageIndex] : 0;
+
+    const newCenterY = newMetrics.offsets[pageIndex] + pageFraction * newMetrics.sizes[pageIndex];
+
+    scrollEl.scrollTop = Math.max(0, newCenterY + contentOffsetTop - viewportHeight / 2);
+    scrollEl.scrollLeft = Math.max(0, (scrollEl.scrollWidth - scrollEl.clientWidth) / 2);
+  }, [constraintWidth, displayWidth, pages, rulerSize, scrollParentRef]);
 
   return (
     <div
@@ -282,7 +353,9 @@ const VirtualizedPageList = ({
       data-page-count={numPages}
       style={{
         height: `${totalSize}px`,
-        width: '100%',
+        width: displayWidth > 0 ? `${displayWidth + rulerSize}px` : '100%',
+        // Not flex centering: overflowing pages must stay reachable by scrolling.
+        margin: '0 auto',
         position: 'relative',
       }}
     >
@@ -291,12 +364,11 @@ const VirtualizedPageList = ({
         const pageMeta = pages[index];
         const pageNumber = index + 1;
 
-        // Reserve left gutter for rulers so the document itself stays clear.
-        const availableWidth = Math.max(constraintWidth - rulerSize, 1);
-        const scale = availableWidth / pageMeta.width;
+        // Calculate scale based on the rendered page width.
+        const scale = displayWidth / pageMeta.width;
 
-        const scaledWidth = Math.floor(pageMeta.width * scale);
-        const scaledHeight = Math.floor(pageMeta.height * scale);
+        const scaledWidth = displayWidth;
+        const scaledHeight = Math.round(pageMeta.height * scale);
 
         return (
           <div
@@ -305,7 +377,7 @@ const VirtualizedPageList = ({
               position: 'absolute',
               top: 0,
               left: 0,
-              width: constraintWidth,
+              width: displayWidth + rulerSize,
               height: `${virtualItem.size}px`,
               transform: `translateY(${virtualItem.start}px)`,
             }}
@@ -322,7 +394,12 @@ const VirtualizedPageList = ({
               showRulers={showRulers}
             />
 
-            <p className="my-2 text-center text-[11px] text-muted-foreground/80">
+            <p
+              className={cn('my-2 text-center text-[11px] text-muted-foreground/80', {
+                // Allocate room for the floating viewer toolbar.
+                'pb-20': index === numPages - 1,
+              })}
+            >
               <Trans>
                 Page {pageNumber} of {numPages}
               </Trans>
@@ -332,6 +409,40 @@ const VirtualizedPageList = ({
       })}
     </div>
   );
+};
+
+const getDisplayWidth = (constraintWidth: number, zoom: number, maxPageWidth?: number) => {
+  if (constraintWidth === 0) {
+    return 0;
+  }
+
+  const baseWidth = maxPageWidth !== undefined ? Math.min(constraintWidth, maxPageWidth) : constraintWidth;
+
+  return Math.floor(baseWidth * zoom);
+};
+
+// Shared by the virtual list `itemSize` and `computePageMetrics` so the two cannot drift apart.
+const getPageItemSize = (pageMeta: PageMeta, displayWidth: number, rulerSize = 0) => {
+  const aspectRatio = pageMeta.height / pageMeta.width;
+
+  return displayWidth * aspectRatio + PAGE_ITEM_EXTRA_HEIGHT + rulerSize;
+};
+
+const computePageMetrics = (pages: PageMeta[], displayWidth: number, rulerSize = 0) => {
+  const offsets: number[] = [];
+  const sizes: number[] = [];
+
+  let totalSize = 0;
+
+  for (const pageMeta of pages) {
+    const size = getPageItemSize(pageMeta, displayWidth, rulerSize);
+
+    offsets.push(totalSize);
+    sizes.push(size);
+    totalSize += size;
+  }
+
+  return { offsets, sizes, totalSize };
 };
 
 type PdfViewerPageProps = {
@@ -369,6 +480,12 @@ const PdfViewerPage = ({
 
   const rulerSize = showRulers ? PDF_VIEWER_RULER_SIZE : 0;
 
+  // The page image is held back until the custom renderer has loaded its own
+  // dependencies so both appear at once.
+  const [isCustomRendererReady, setIsCustomRendererReady] = useState(false);
+
+  const isPageReady = imageLoadingState === 'loaded' && (!CustomPageRenderer || isCustomRendererReady);
+
   return (
     <div
       className="relative"
@@ -386,8 +503,10 @@ const PdfViewerPage = ({
         />
       )}
 
+      {/* Must use ring instead of border since borders take up space inside the box,
+          which shrinks the page image (constrained to the box by `max-width: 100%`). */}
       <div
-        className="absolute rounded border border-border"
+        className="absolute rounded ring-1 ring-border"
         style={{
           top: rulerSize,
           left: rulerSize,
@@ -395,22 +514,21 @@ const PdfViewerPage = ({
           height: scaledHeight,
         }}
       >
-        <div className="relative h-full w-full">
-          {CustomPageRenderer && imageLoadingState === 'loaded' && (
-            <CustomPageRenderer
-              pageData={{
-                scale,
-                pageIndex: pageNumber - 1,
-                pageNumber,
-                pageWidth: unscaledWidth,
-                pageHeight: unscaledHeight,
-                imageLoadingState,
-              }}
-            />
-          )}
+        {CustomPageRenderer && imageLoadingState === 'loaded' && (
+          <CustomPageRenderer
+            pageData={{
+              scale,
+              pageIndex: pageNumber - 1,
+              pageNumber,
+              pageWidth: unscaledWidth,
+              pageHeight: unscaledHeight,
+              imageLoadingState,
+              onReadyChange: setIsCustomRendererReady,
+            }}
+          />
+        )}
 
-          <PdfViewerPageImage imageLoadingState={imageLoadingState} imageProps={imageProps} />
-        </div>
+        <PdfViewerPageImage imageLoadingState={imageLoadingState} isPageReady={isPageReady} imageProps={imageProps} />
       </div>
     </div>
   );
@@ -549,8 +667,16 @@ const usePdfPageImage = ({ pageNumber, pdf, scale, scaledWidth, scaledHeight }: 
   const imageProps = useMemo(
     (): React.ImgHTMLAttributes<HTMLImageElement> & Record<string, unknown> & { alt: '' } => ({
       className: PDF_VIEWER_PAGE_CLASSNAME,
-      width: Math.floor(scaledWidth),
-      height: Math.floor(scaledHeight),
+      width: scaledWidth,
+      height: scaledHeight,
+      // Pin the rendered size to the page size. Tailwind's preflight applies
+      // `max-width: 100%; height: auto` to images, which would otherwise let
+      // the container clamp the image out of alignment with the page overlay.
+      style: {
+        width: scaledWidth,
+        height: scaledHeight,
+        maxWidth: 'none',
+      },
       alt: '',
       onLoad: () => setImageLoadingState('loaded'),
       onError: () => setImageLoadingState('error'),

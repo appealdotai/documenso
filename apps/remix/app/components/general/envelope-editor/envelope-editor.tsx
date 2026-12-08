@@ -5,7 +5,6 @@ import { cn } from '@documenso/ui/lib/utils';
 import { Button } from '@documenso/ui/primitives/button';
 import { Separator } from '@documenso/ui/primitives/separator';
 import { SpinnerBox } from '@documenso/ui/primitives/spinner';
-import { Switch } from '@documenso/ui/primitives/switch';
 import type { MessageDescriptor } from '@lingui/core';
 import { msg } from '@lingui/core/macro';
 import { Trans, useLingui } from '@lingui/react/macro';
@@ -56,6 +55,23 @@ type EnvelopeEditorStepData = {
   description: MessageDescriptor;
 };
 
+const EditorToggleIndicator = ({ checked }: { checked: boolean }) => (
+  <span
+    aria-hidden="true"
+    className={cn(
+      'inline-flex h-6 w-11 shrink-0 items-center rounded-full border-2 border-transparent transition-colors',
+      checked ? 'bg-primary' : 'bg-input',
+    )}
+  >
+    <span
+      className={cn(
+        'block h-5 w-5 rounded-full bg-background shadow-lg transition-transform',
+        checked ? 'translate-x-5' : 'translate-x-0',
+      )}
+    />
+  </span>
+);
+
 const UPLOAD_STEP = {
   id: 'upload',
   title: msg`Document & Recipients`,
@@ -92,7 +108,10 @@ export const EnvelopeEditor = () => {
     syncEnvelope,
     flushAutosave,
     resetForms,
-    editorFields,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
     isAutoSaveEnabled,
     setIsAutoSaveEnabled,
     isSnappingEnabled,
@@ -196,7 +215,13 @@ export const EnvelopeEditor = () => {
       <UnsavedChangesDialog />
 
       {/* Floating save bar – shown when auto-save is off and there are unsaved changes */}
-      {!isAutoSaveEnabled && hasUnsavedChanges && <FloatingSaveBar />}
+      {!isAutoSaveEnabled && hasUnsavedChanges && (
+        <FloatingSaveBar
+          hasBottomToolbar={
+            envelope.envelopeItems.length > 0 && (pageToRender === 'addFields' || pageToRender === 'preview')
+          }
+        />
+      )}
 
       {/* Main Content Area */}
       <div className="flex h-[calc(100vh-4rem)] w-screen">
@@ -512,6 +537,8 @@ export const EnvelopeEditor = () => {
             {/* Auto-save toggle */}
             <Button
               type="button"
+              role="switch"
+              aria-checked={isAutoSaveEnabled}
               variant="ghost"
               size="sm"
               className={cn('w-full', {
@@ -529,14 +556,7 @@ export const EnvelopeEditor = () => {
                     <Trans>Auto-save</Trans>
                   </span>
 
-                  <Switch
-                    checked={isAutoSaveEnabled}
-                    onCheckedChange={setIsAutoSaveEnabled}
-                    // Prevent the button click from double-firing
-                    onClick={(e) => e.stopPropagation()}
-                    className="pointer-events-none"
-                    aria-label={isAutoSaveEnabled ? t`Auto-save is on` : t`Auto-save is off`}
-                  />
+                  <EditorToggleIndicator checked={isAutoSaveEnabled} />
                 </div>
               )}
             </Button>
@@ -568,9 +588,9 @@ export const EnvelopeEditor = () => {
                   variant="ghost"
                   size="sm"
                   className="w-full justify-start"
-                  disabled={!editorFields.canUndo}
+                  disabled={!canUndo}
                   title={t`Undo (Ctrl+Z)`}
-                  onClick={() => editorFields.undo()}
+                  onClick={() => undo()}
                 >
                   <Undo2Icon className="h-4 w-4" />
 
@@ -587,9 +607,9 @@ export const EnvelopeEditor = () => {
                   variant="ghost"
                   size="sm"
                   className="w-full justify-start"
-                  disabled={!editorFields.canRedo}
+                  disabled={!canRedo}
                   title={t`Redo (Ctrl+Shift+Z)`}
-                  onClick={() => editorFields.redo()}
+                  onClick={() => redo()}
                 >
                   <Redo2Icon className="h-4 w-4" />
 
@@ -610,6 +630,8 @@ export const EnvelopeEditor = () => {
                     'justify-start': !minimizeLeftSidebar,
                   })}
                   title={isSnappingEnabled ? t`Snapping is on` : t`Snapping is off`}
+                  role="switch"
+                  aria-checked={isSnappingEnabled}
                   onClick={() => setIsSnappingEnabled(!isSnappingEnabled)}
                 >
                   <MagnetIcon className="h-4 w-4 shrink-0" />
@@ -620,14 +642,7 @@ export const EnvelopeEditor = () => {
                         <Trans>Snapping</Trans>
                       </span>
 
-                      <Switch
-                        checked={isSnappingEnabled}
-                        onCheckedChange={setIsSnappingEnabled}
-                        // Prevent the button click from double-firing
-                        onClick={(e) => e.stopPropagation()}
-                        className="pointer-events-none"
-                        aria-label={isSnappingEnabled ? t`Snapping is on` : t`Snapping is off`}
-                      />
+                      <EditorToggleIndicator checked={isSnappingEnabled} />
                     </div>
                   )}
                 </Button>

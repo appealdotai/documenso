@@ -62,6 +62,7 @@ export const getEditorEnvelopeById = async ({ id, userId, teamId, type }: GetEdi
       fields: {
         orderBy: [{ order: 'asc' }, { id: 'asc' }],
       },
+      contents: true,
       team: {
         select: {
           id: true,

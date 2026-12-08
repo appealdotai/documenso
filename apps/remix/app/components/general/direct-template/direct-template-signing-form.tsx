@@ -12,8 +12,6 @@ import type { TTemplate } from '@documenso/lib/types/template';
 import { isFieldUnsignedAndRequired } from '@documenso/lib/utils/advanced-fields-helpers';
 import { sortFieldsByPosition, validateFieldsInserted } from '@documenso/lib/utils/fields';
 import { getNextDictatableRecipient } from '@documenso/lib/utils/recipient-groups';
-import { isSignatureFieldType } from '@documenso/prisma/guards/is-signature-field';
-import type { FieldWithSignature } from '@documenso/prisma/types/field-with-signature';
 import type {
   TRemovedSignedFieldWithTokenMutationSchema,
   TSignFieldWithTokenMutationSchema,
@@ -143,10 +141,6 @@ export const DirectTemplateSigningForm = ({
     return sortFieldsByPosition(fieldsRequiringValidation);
   }, [localFields]);
 
-  const recipientSignatureFields = useMemo(() => {
-    return localFields.filter((field) => isSignatureFieldType(field.type)) as FieldWithSignature[];
-  }, [localFields]);
-
   const fieldsValidated = () => {
     setValidateUninsertedFields(true);
     validateFieldsInserted(fieldsRequiringValidation);
@@ -255,7 +249,6 @@ export const DirectTemplateSigningForm = ({
                 <DocumentSigningSignatureField
                   key={field.id}
                   field={field}
-                  recipientSignatureFields={recipientSignatureFields}
                   onSignField={onSignField}
                   onUnsignField={onUnsignField}
                   typedSignatureEnabled={template.templateMeta?.typedSignatureEnabled}

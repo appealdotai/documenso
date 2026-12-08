@@ -1,9 +1,12 @@
+import { Trans, useLingui } from '@lingui/react/macro';
 import { colord } from 'colord';
+import { PipetteIcon } from 'lucide-react';
 import type { HTMLAttributes } from 'react';
 import { useEffect, useState } from 'react';
 import { HexAlphaColorPicker, HexColorInput, HexColorPicker, setNonce } from 'react-colorful';
 
 import { cn } from '../lib/utils';
+import { Button } from './button';
 import { Popover, PopoverContent, PopoverTrigger } from './popover';
 
 export type ColorPickerProps = {
@@ -18,7 +21,9 @@ export type ColorPickerProps = {
    * legacy 6-digit hex values.
    */
   enableAlpha?: boolean;
-} & HTMLAttributes<HTMLDivElement>;
+
+  trigger?: React.ReactNode;
+} & Omit<HTMLAttributes<HTMLDivElement>, 'onChange'>;
 
 const toHex2 = (value: number) => Math.round(value).toString(16).padStart(2, '0');
 
@@ -47,11 +52,34 @@ export const ColorPicker = ({
   onChange,
   nonce,
   enableAlpha = false,
+  trigger,
   ...props
 }: ColorPickerProps) => {
+  const { t } = useLingui();
+
   const initialValue = value || defaultValue;
   const [color, setColor] = useState(initialValue);
   const [inputColor, setInputColor] = useState(initialValue);
+  const [isOpen, setIsOpen] = useState(false);
+  const [hasEyeDropper, setHasEyeDropper] = useState(false);
+  const [isSampling, setIsSampling] = useState(false);
+  const [hasSamplingError, setHasSamplingError] = useState(false);
+
+  useEffect(() => {
+    setHasEyeDropper(window.isSecureContext && 'EyeDropper' in window);
+  }, []);
+
+  // External value changes are ignored while open so they do not fight the user's edits.
+  useEffect(() => {
+    if (isOpen) {
+      return;
+    }
+
+    const nextColor = value || defaultValue;
+
+    setColor(nextColor);
+    setInputColor(nextColor);
+  }, [value, defaultValue, isOpen]);
 
   const emitChange = (newColor: string) => {
     const nextColor = enableAlpha ? toHexWithAlpha(newColor) : newColor;
@@ -73,6 +101,29 @@ export const ColorPicker = ({
     emitChange(inputColor);
   };
 
+  const sampleColor = async () => {
+    const EyeDropper = (window as Window & { EyeDropper?: EyeDropperConstructor }).EyeDropper;
+
+    if (!EyeDropper || disabled || isSampling) {
+      return;
+    }
+
+    setIsSampling(true);
+    setHasSamplingError(false);
+
+    try {
+      const result = await new EyeDropper().open();
+
+      emitChange(result.sRGBHex);
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        setHasSamplingError(true);
+      }
+    } finally {
+      setIsSampling(false);
+    }
+  };
+
   useEffect(() => {
     if (nonce) {
       setNonce(nonce);
@@ -81,31 +132,45 @@ export const ColorPicker = ({
 
   const Picker = enableAlpha ? HexAlphaColorPicker : HexColorPicker;
 
+  // A custom trigger is rendered as is, so it cannot be told it is disabled
+  // the way the default button is. Refusing to open covers either trigger.
+  const onOpenChange = (open: boolean) => {
+    if (open && disabled) {
+      return;
+    }
+
+    setIsOpen(open);
+  };
+
   return (
-    <Popover>
-      <PopoverTrigger>
-        <button
-          type="button"
-          disabled={disabled}
-          className="h-12 w-12 rounded-md border bg-background p-1 disabled:pointer-events-none disabled:opacity-50"
-        >
-          <div
-            className="h-full w-full rounded-sm"
-            style={
-              enableAlpha
-                ? {
-                    backgroundImage:
-                      'linear-gradient(45deg, #ccc 25%, transparent 25%), linear-gradient(-45deg, #ccc 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #ccc 75%), linear-gradient(-45deg, transparent 75%, #ccc 75%)',
-                    backgroundSize: '8px 8px',
-                    backgroundPosition: '0 0, 0 4px, 4px -4px, -4px 0',
-                  }
-                : undefined
-            }
+    <Popover open={isOpen} onOpenChange={onOpenChange}>
+      {trigger ? (
+        <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      ) : (
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            disabled={disabled}
+            className="h-12 w-12 rounded-md border bg-background p-1 disabled:pointer-events-none disabled:opacity-50"
           >
-            <div className="h-full w-full rounded-sm" style={{ backgroundColor: color }} />
-          </div>
-        </button>
-      </PopoverTrigger>
+            <div
+              className="h-full w-full rounded-sm"
+              style={
+                enableAlpha
+                  ? {
+                      backgroundImage:
+                        'linear-gradient(45deg, #ccc 25%, transparent 25%), linear-gradient(-45deg, #ccc 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #ccc 75%), linear-gradient(-45deg, transparent 75%, #ccc 75%)',
+                      backgroundSize: '8px 8px',
+                      backgroundPosition: '0 0, 0 4px, 4px -4px, -4px 0',
+                    }
+                  : undefined
+              }
+            >
+              <div className="h-full w-full rounded-sm" style={{ backgroundColor: color }} />
+            </div>
+          </button>
+        </PopoverTrigger>
+      )}
 
       <PopoverContent className="w-auto">
         <Picker
@@ -132,7 +197,32 @@ export const ColorPicker = ({
           nonce={nonce}
           alpha={enableAlpha}
         />
+
+        {hasEyeDropper && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="mt-3 w-full gap-2"
+            disabled={disabled || isSampling}
+            title={t`Pick a color from the screen`}
+            onClick={() => void sampleColor()}
+          >
+            <PipetteIcon className="h-4 w-4" />
+            <Trans>Pick from screen</Trans>
+          </Button>
+        )}
+
+        {hasSamplingError && (
+          <p role="alert" className="mt-2 text-destructive text-sm">
+            <Trans>Unable to pick a color. Please try again.</Trans>
+          </p>
+        )}
       </PopoverContent>
     </Popover>
   );
+};
+
+type EyeDropperConstructor = new () => {
+  open: () => Promise<{ sRGBHex: string }>;
 };

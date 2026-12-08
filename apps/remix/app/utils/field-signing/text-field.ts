@@ -21,19 +21,37 @@ export const handleTextFieldClick = async (
     });
   }
 
-  const defaultValue = field.customText || text || field.fieldMeta?.text || '';
+  if (text && !field.inserted) {
+    return {
+      type: FieldType.TEXT,
+      value: text,
+    };
+  }
 
-  const textToInsert = await SignFieldTextDialog.call({
+  // Inserted fields reopen the dialog with their current text so it can be edited or removed.
+  const result = await SignFieldTextDialog.call({
     fieldMeta: field.fieldMeta,
-    defaultValue,
+    insertedText: field.inserted ? field.customText : undefined,
   });
 
-  if (!textToInsert) {
+  if (!result) {
+    return null;
+  }
+
+  if (result.action === 'remove') {
+    return {
+      type: FieldType.TEXT,
+      value: null,
+    };
+  }
+
+  // Avoid re-signing the field when the text has not changed.
+  if (field.inserted && result.text === field.customText) {
     return null;
   }
 
   return {
     type: FieldType.TEXT,
-    value: textToInsert,
+    value: result.text,
   };
 };

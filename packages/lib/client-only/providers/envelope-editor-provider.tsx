@@ -31,16 +31,22 @@ import {
 import { useBlocker, useSearchParams } from 'react-router';
 
 import type { TDocumentEmailSettings } from '../../types/document-email';
+import { PRESIGNED_ENVELOPE_CONTENT_ID_PREFIX } from '../../utils/embed-config';
 import { formatDocumentsPath, formatTemplatesPath } from '../../utils/teams';
 import { useAnalytics } from '../hooks/use-analytics';
+import type { TLocalContent } from '../hooks/use-editor-contents';
+import { useEditorContents } from '../hooks/use-editor-contents';
 import type { TLocalField } from '../hooks/use-editor-fields';
 import { useEditorFields } from '../hooks/use-editor-fields';
+import { EDITOR_MAX_HISTORY_SIZE } from '../hooks/use-editor-history';
 import { useEditorRecipients } from '../hooks/use-editor-recipients';
 import { useEnvelopeAutosave } from '../hooks/use-envelope-autosave';
 
 const AUTO_SAVE_STORAGE_KEY = 'documenso:envelope-editor:auto-save-enabled';
 
 export type EnvelopeEditorStep = 'upload' | 'addFields' | 'preview';
+
+export type EnvelopeEditorTab = 'fields' | 'contents';
 
 type UpdateEnvelopePayload = Pick<TUpdateEnvelopeRequest, 'data' | 'meta'>;
 
@@ -76,7 +82,19 @@ type EnvelopeEditorProviderValue = {
   getRecipientColorKey: (recipientId: number) => TRecipientColor;
 
   editorFields: ReturnType<typeof useEditorFields>;
+  editorContents: ReturnType<typeof useEditorContents>;
   editorRecipients: ReturnType<typeof useEditorRecipients>;
+
+  selectedEditorTab: EnvelopeEditorTab;
+  setSelectedEditorTab: (tab: EnvelopeEditorTab) => void;
+
+  /**
+   * The canvas drops its selection while this is set, so nothing floating
+   * over the page (the transformer, the action bar) sits under the
+   * placement click.
+   */
+  isPlacingItem: boolean;
+  setIsPlacingItem: (isPlacingItem: boolean) => void;
 
   isAutosaving: boolean;
   flushAutosave: () => Promise<TEditorEnvelope>;
@@ -85,23 +103,22 @@ type EnvelopeEditorProviderValue = {
 
   /** Whether auto-save is enabled. Persisted to localStorage. */
   isAutoSaveEnabled: boolean;
-  /** Toggle the auto-save feature on/off. */
   setIsAutoSaveEnabled: (enabled: boolean) => void;
-  /**
-   * True when auto-save is disabled and there are local changes that have not
-   * yet been flushed to the server. Used to show the floating save bar.
-   */
+
+  /** True when auto-save is off and there are local changes not yet saved. */
   hasUnsavedChanges: boolean;
-  /**
-   * Manually save all pending changes. Used by the floating save bar.
-   * Equivalent to flushAutosave but also clears the hasUnsavedChanges flag.
-   */
   saveNow: () => Promise<void>;
-  /**
-   * Discard all pending changes by reloading the envelope from the server
-   * and resetting local form state.
-   */
   discardChanges: () => Promise<void>;
+
+  undo: () => void;
+  redo: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+
+  navigationBlocker: ReturnType<typeof useBlocker>;
+
+  isSnappingEnabled: boolean;
+  setIsSnappingEnabled: (enabled: boolean) => void;
 
   relativePath: {
     basePath: string;
@@ -117,18 +134,7 @@ type EnvelopeEditorProviderValue = {
   registerExternalFlush: (key: string, flush: () => Promise<void>) => () => void;
   registerPendingMutation: (promise: Promise<unknown>) => void;
 
-  /**
-   * React Router blocker that fires when the user tries to navigate away while
-   * there is an in-progress autosave, a failed save, or (when auto-save is off)
-   * unsaved changes.  Consumers mount an UnsavedChangesDialog driven by this
-   * state.
-   */
-  navigationBlocker: ReturnType<typeof useBlocker>;
-
   organisationEmails?: { id: string; email: string }[];
-
-  isSnappingEnabled: boolean;
-  setIsSnappingEnabled: (enabled: boolean) => void;
 };
 
 interface EnvelopeEditorProviderProps {
@@ -196,38 +202,10 @@ export const EnvelopeEditorProvider = ({
   const envelope = useSyncExternalStore(subscribeToEnvelopeStore, getEnvelope, getEnvelope);
 
   const [autosaveError, setAutosaveError] = useState<boolean>(false);
-  const [isSnappingEnabled, setIsSnappingEnabled] = useState(true);
+
+  const [isPlacingItem, setIsPlacingItem] = useState(false);
 
   const isCscMode = IS_INSTANCE_CSC_MODE();
-
-  // ---------------------------------------------------------------------------
-  // Auto-save toggle – persisted to localStorage so it survives page refreshes.
-  // Defaults to true (auto-save ON).
-  // ---------------------------------------------------------------------------
-  const [isAutoSaveEnabled, _setIsAutoSaveEnabled] = useState<boolean>(() => {
-    try {
-      const stored = localStorage.getItem(AUTO_SAVE_STORAGE_KEY);
-      return stored === null ? true : stored !== 'false';
-    } catch {
-      return true;
-    }
-  });
-
-  /**
-   * Tracks whether there are local changes that haven't been flushed to the
-   * server.  Only meaningful when auto-save is disabled.
-   */
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
-  const previousAutoSaveEnabledRef = useRef(isAutoSaveEnabled);
-
-  const setIsAutoSaveEnabled = useCallback((enabled: boolean) => {
-    _setIsAutoSaveEnabled(enabled);
-    try {
-      localStorage.setItem(AUTO_SAVE_STORAGE_KEY, enabled ? 'true' : 'false');
-    } catch {
-      // Ignore storage errors (e.g., private browsing mode).
-    }
-  }, []);
 
   /**
    * CSC-mode overrides applied on top of any caller-supplied editor config.
@@ -251,6 +229,8 @@ export const EnvelopeEditorProvider = ({
       },
     };
   }, [isCscMode, providedEditorConfig]);
+
+  const [selectedEditorTab, setSelectedEditorTab] = useState<EnvelopeEditorTab>('fields');
 
   const externalFlushCallbacksRef = useRef<Map<string, () => Promise<void>>>(new Map());
   const pendingMutationsRef = useRef<Set<Promise<unknown>>>(new Set());
@@ -308,44 +288,129 @@ export const EnvelopeEditorProvider = ({
 
   const isEmbedded = editorConfig.embedded !== undefined;
 
-  /**
-   * A ref that always holds the latest `isAutoSaveEnabled` value so that
-   * callbacks closed over in `useEnvelopeAutosave` see the current value
-   * without needing to re-register the callback.
-   */
+  const [isAutoSaveEnabled, _setIsAutoSaveEnabled] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem(AUTO_SAVE_STORAGE_KEY);
+      return stored === null ? true : stored !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
+  const [hasOtherUnsavedChanges, setHasOtherUnsavedChanges] = useState(false);
+  const [isSnappingEnabled, setIsSnappingEnabled] = useState(true);
+
+  const historyPastSourcesRef = useRef<('fields' | 'contents')[]>([]);
+  const historyFutureSourcesRef = useRef<('fields' | 'contents')[]>([]);
+  const [, setHistoryTimelineVersion] = useState(0);
+  const bumpHistoryTimeline = useCallback(() => {
+    setHistoryTimelineVersion((version) => version + 1);
+  }, []);
+  const clearContentsHistoryFutureRef = useRef<(() => void) | null>(null);
+
+  const previousAutoSaveEnabledRef = useRef(isAutoSaveEnabled);
   const isAutoSaveEnabledRef = useRef(isAutoSaveEnabled);
+
   useEffect(() => {
     isAutoSaveEnabledRef.current = isAutoSaveEnabled;
   }, [isAutoSaveEnabled]);
 
+  const setIsAutoSaveEnabled = useCallback((enabled: boolean) => {
+    isAutoSaveEnabledRef.current = enabled;
+    _setIsAutoSaveEnabled(enabled);
+
+    try {
+      localStorage.setItem(AUTO_SAVE_STORAGE_KEY, enabled ? 'true' : 'false');
+    } catch {
+      // Ignore storage errors (e.g. private browsing mode).
+    }
+  }, []);
+
   const editorFields = useEditorFields({
     envelope,
-    handleFieldsUpdate: (fields) => {
-      if (!isAutoSaveEnabledRef.current) {
-        // In manual-save mode: queue the data for later but also mark unsaved.
-        // We still call setFieldsDebounced so the pending args are stored and
-        // can be flushed by saveNow(). The save callback itself will check the
-        // flag and skip the network call when auto-save is off.
-        setHasUnsavedChanges(true);
-      }
-      setFieldsDebounced(fields);
+    handleFieldsUpdate: (getFields) => {
+      setFieldsDebounced(getFields);
     },
-    /**
-     * Called by undo/redo to bypass the 2-second debounce in auto-save mode.
-     * Manual-save mode keeps the restored snapshot queued for the Save action.
-     */
     handleFieldsFlush: async () => {
       if (isAutoSaveEnabledRef.current) {
         await flushSetFields();
       }
     },
+    onHistoryRecord: () => {
+      historyPastSourcesRef.current = [
+        ...historyPastSourcesRef.current.slice(-(EDITOR_MAX_HISTORY_SIZE - 1)),
+        'fields',
+      ];
+      historyFutureSourcesRef.current = [];
+      clearContentsHistoryFutureRef.current?.();
+      bumpHistoryTimeline();
+    },
   });
 
-  useEffect(() => {
-    if (!isAutoSaveEnabledRef.current) {
-      setHasUnsavedChanges(editorFields.isDirty);
+  const editorContents = useEditorContents({
+    envelope,
+    handleContentsUpdate: (getContents) => {
+      setContentsDebounced(getContents);
+    },
+    handleContentsFlush: async () => {
+      if (isAutoSaveEnabledRef.current) {
+        await flushSetContents();
+      }
+    },
+    onHistoryRecord: () => {
+      historyPastSourcesRef.current = [
+        ...historyPastSourcesRef.current.slice(-(EDITOR_MAX_HISTORY_SIZE - 1)),
+        'contents',
+      ];
+      historyFutureSourcesRef.current = [];
+      editorFields.clearHistoryFuture();
+      bumpHistoryTimeline();
+    },
+  });
+
+  clearContentsHistoryFutureRef.current = editorContents.clearHistoryFuture;
+
+  const hasUnsavedChanges = hasOtherUnsavedChanges || editorFields.isDirty || editorContents.isDirty;
+
+  const clearHistoryTimeline = useCallback(() => {
+    historyPastSourcesRef.current = [];
+    historyFutureSourcesRef.current = [];
+    bumpHistoryTimeline();
+  }, [bumpHistoryTimeline]);
+
+  const undo = useCallback(() => {
+    if (historyPastSourcesRef.current.length === 0) {
+      return;
     }
-  }, [editorFields.isDirty]);
+
+    const source = historyPastSourcesRef.current[historyPastSourcesRef.current.length - 1];
+    historyPastSourcesRef.current = historyPastSourcesRef.current.slice(0, -1);
+    historyFutureSourcesRef.current = [...historyFutureSourcesRef.current, source];
+    bumpHistoryTimeline();
+
+    if (source === 'fields') {
+      editorFields.undo();
+    } else {
+      editorContents.undo();
+    }
+  }, [bumpHistoryTimeline, editorContents.undo, editorFields.undo]);
+
+  const redo = useCallback(() => {
+    if (historyFutureSourcesRef.current.length === 0) {
+      return;
+    }
+
+    const source = historyFutureSourcesRef.current[historyFutureSourcesRef.current.length - 1];
+    historyFutureSourcesRef.current = historyFutureSourcesRef.current.slice(0, -1);
+    historyPastSourcesRef.current = [...historyPastSourcesRef.current.slice(-(EDITOR_MAX_HISTORY_SIZE - 1)), source];
+    bumpHistoryTimeline();
+
+    if (source === 'fields') {
+      editorFields.redo();
+    } else {
+      editorContents.redo();
+    }
+  }, [bumpHistoryTimeline, editorContents.redo, editorFields.redo]);
 
   const editorRecipients = useEditorRecipients({
     envelope,
@@ -353,83 +418,80 @@ export const EnvelopeEditorProvider = ({
 
   const setRecipientsMutation = trpc.envelope.recipient.set.useMutation();
   const setFieldsMutation = trpc.envelope.field.set.useMutation();
+  const setContentsMutation = trpc.envelope.content.set.useMutation();
   const updateEnvelopeMutation = trpc.envelope.update.useMutation();
 
   /**
    * Handles debouncing the recipients updates to the server.
    *
    * Will set the local envelope recipients and fields after the update is complete.
-   * When auto-save is disabled, marks unsaved changes but skips the network call.
    */
   const {
-    triggerSave: _setRecipientsDebounced,
-    setData: setRecipientsData,
+    triggerSave: triggerSetRecipients,
     flush: flushSetRecipients,
     abort: abortSetRecipients,
     isPending: isRecipientsMutationPending,
-  } = useEnvelopeAutosave(async (localRecipients: SetRecipientsPayload) => {
-    try {
-      let recipients: TEditorEnvelope['recipients'] = [];
+  } = useEnvelopeAutosave(
+    async (localRecipients: SetRecipientsPayload) => {
+      try {
+        let recipients: TEditorEnvelope['recipients'] = [];
 
-      const currentEnvelope = getEnvelope();
+        const currentEnvelope = getEnvelope();
 
-      if (!isEmbedded) {
-        const response = await setRecipientsMutation.mutateAsync({
-          envelopeId: currentEnvelope.id,
-          envelopeType: currentEnvelope.type,
-          recipients: withKnownRecipientIds(localRecipients),
+        if (!isEmbedded) {
+          const response = await setRecipientsMutation.mutateAsync({
+            envelopeId: currentEnvelope.id,
+            envelopeType: currentEnvelope.type,
+            recipients: withKnownRecipientIds(localRecipients),
+          });
+
+          recipients = response.data;
+
+          rememberCreatedRecipientIds(response.data);
+        } else {
+          recipients = mapLocalRecipientsToRecipients({ envelope: currentEnvelope, localRecipients });
+        }
+
+        setEnvelope((prev) => ({
+          ...prev,
+          recipients,
+          fields: prev.fields.filter((field) => recipients.some((recipient) => recipient.id === field.recipientId)),
+        }));
+
+        // Reset the local fields to ensure deleted recipient fields are removed.
+        editorFields.resetForm(getEnvelope().fields);
+
+        setAutosaveError(false);
+      } catch (err) {
+        console.error(err);
+
+        analytics.captureException(err, {
+          source: isEmbedded ? 'embed' : 'editor',
+          location: 'autosave_recipients',
+          envelopeId: envelope.id,
         });
 
-        recipients = response.data;
+        setAutosaveError(true);
 
-        rememberCreatedRecipientIds(response.data);
-      } else {
-        recipients = mapLocalRecipientsToRecipients({ envelope: currentEnvelope, localRecipients });
-      }
-
-      setEnvelope((prev) => ({
-        ...prev,
-        recipients,
-        fields: prev.fields.filter((field) => recipients.some((recipient) => recipient.id === field.recipientId)),
-      }));
-
-      // Reset the local fields to ensure deleted recipient fields are removed.
-      editorFields.resetForm(getEnvelope().fields);
-
-      setAutosaveError(false);
-    } catch (err) {
-      console.error(err);
-
-      analytics.captureException(err, {
-        source: isEmbedded ? 'embed' : 'editor',
-        location: 'autosave_recipients',
-        envelopeId: envelope.id,
-      });
-
-      setAutosaveError(true);
-
-      toast({
-        title: t`Save failed`,
-        description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
-        variant: 'destructive',
-        duration: 7500,
-      });
-
-      throw err;
-    }
-  }, 1000);
-
-  const setRecipientsDebounced = useCallback(
-    (localRecipients: SetRecipientsPayload) => {
-      if (!isAutoSaveEnabledRef.current) {
-        setRecipientsData(localRecipients);
-        setHasUnsavedChanges(true);
-      } else {
-        _setRecipientsDebounced(localRecipients);
+        toast({
+          title: t`Save failed`,
+          description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
+          variant: 'destructive',
+          duration: 7500,
+        });
       }
     },
-    [_setRecipientsDebounced, setRecipientsData],
+    1000,
+    isAutoSaveEnabled,
   );
+
+  const setRecipientsDebounced = (localRecipients: SetRecipientsPayload) => {
+    if (!isAutoSaveEnabledRef.current) {
+      setHasOtherUnsavedChanges(true);
+    }
+
+    triggerSetRecipients(localRecipients);
+  };
 
   const setRecipientsAsync = async (localRecipients: SetRecipientsPayload) => {
     setRecipientsDebounced(localRecipients);
@@ -440,81 +502,73 @@ export const EnvelopeEditorProvider = ({
    * Handles debouncing the fields updates to the server.
    *
    * Will set the local envelope fields after the update is complete.
-   * When auto-save is disabled, marks unsaved changes but skips the network call.
    */
   const {
-    triggerSave: _setFieldsDebounced,
-    setData: setFieldsData,
+    triggerSave: setFieldsDebounced,
     flush: flushSetFields,
     abort: abortSetFields,
     isPending: isFieldsMutationPending,
-  } = useEnvelopeAutosave(async (localFields: TLocalField[]) => {
-    try {
-      let fields: TSetEnvelopeFieldsResponse['data'] = [];
+  } = useEnvelopeAutosave(
+    async (localFields: TLocalField[]) => {
+      try {
+        let fields: TSetEnvelopeFieldsResponse['data'] = [];
 
-      const currentEnvelope = getEnvelope();
+        const currentEnvelope = getEnvelope();
 
-      if (!isEmbedded) {
-        const response = await setFieldsMutation.mutateAsync({
-          envelopeId: currentEnvelope.id,
-          envelopeType: currentEnvelope.type,
-          fields: localFields,
+        if (!isEmbedded) {
+          const response = await setFieldsMutation.mutateAsync({
+            envelopeId: currentEnvelope.id,
+            envelopeType: currentEnvelope.type,
+            fields: localFields,
+          });
+
+          fields = response.data;
+        } else {
+          fields = mapLocalFieldsToFields({ envelope: currentEnvelope, localFields });
+        }
+
+        setEnvelope((prev) => ({
+          ...prev,
+          fields,
+        }));
+
+        setAutosaveError(false);
+
+        // Insert the IDs into the local fields.
+        fields.forEach((field) => {
+          const localField = localFields.find((localField) => localField.formId === field.formId);
+
+          if (localField && !localField.id) {
+            localField.id = field.id;
+
+            editorFields.setFieldId(localField.formId, field.id);
+          }
         });
 
-        fields = response.data;
-      } else {
-        fields = mapLocalFieldsToFields({ envelope: currentEnvelope, localFields });
-      }
-
-      setEnvelope((prev) => ({
-        ...prev,
-        fields,
-      }));
-
-      setAutosaveError(false);
-
-      // Insert the IDs into the local fields.
-      fields.forEach((field) => {
-        const localField = localFields.find((localField) => localField.formId === field.formId);
-
-        if (localField && !localField.id) {
-          localField.id = field.id;
-
-          editorFields.setFieldId(localField.formId, field.id);
+        if (isAutoSaveEnabledRef.current) {
+          editorFields.markSaved(localFields);
         }
-      });
-    } catch (err) {
-      console.error(err);
+      } catch (err) {
+        console.error(err);
 
-      analytics.captureException(err, {
-        source: isEmbedded ? 'embed' : 'editor',
-        location: 'autosave_fields',
-        envelopeId: envelope.id,
-      });
+        analytics.captureException(err, {
+          source: isEmbedded ? 'embed' : 'editor',
+          location: 'autosave_fields',
+          envelopeId: envelope.id,
+        });
 
-      setAutosaveError(true);
+        setAutosaveError(true);
 
-      toast({
-        title: t`Save failed`,
-        description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
-        variant: 'destructive',
-        duration: 7500,
-      });
-
-      throw err;
-    }
-  }, 2000);
-
-  const setFieldsDebounced = useCallback(
-    (localFields: TLocalField[]) => {
-      if (!isAutoSaveEnabledRef.current) {
-        setFieldsData(localFields);
-        setHasUnsavedChanges(true);
-      } else {
-        _setFieldsDebounced(localFields);
+        toast({
+          title: t`Save failed`,
+          description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
+          variant: 'destructive',
+          duration: 7500,
+        });
       }
     },
-    [_setFieldsDebounced, setFieldsData],
+    2000,
+    isAutoSaveEnabled,
   );
 
   const setFieldsAsync = async (localFields: TLocalField[]) => {
@@ -522,77 +576,147 @@ export const EnvelopeEditorProvider = ({
     await flushSetFields();
   };
 
+  const {
+    triggerSave: setContentsDebounced,
+    flush: flushSetContents,
+    abort: abortSetContents,
+    isPending: isContentsMutationPending,
+  } = useEnvelopeAutosave(
+    async (localContents: TLocalContent[]) => {
+      try {
+        let contents: TEditorEnvelopeContentWithFormId[] = [];
+
+        const currentEnvelope = getEnvelope();
+
+        if (!isEmbedded) {
+          const response = await setContentsMutation.mutateAsync({
+            envelopeId: currentEnvelope.id,
+            contents: localContents.map((content) => ({
+              id: content.id,
+              formId: content.formId,
+              envelopeItemId: content.envelopeItemId,
+              contentMeta: content.contentMeta,
+              dataContentId: content.dataContentId,
+            })),
+          });
+
+          contents = response.data;
+        } else {
+          contents = mapLocalContentsToContents({ envelope: currentEnvelope, localContents });
+        }
+
+        setEnvelope((prev) => ({
+          ...prev,
+          contents,
+        }));
+
+        setAutosaveError(false);
+
+        contents.forEach((content) => {
+          const localContent = localContents.find((localContent) => localContent.formId === content.formId);
+
+          if (!localContent) {
+            return;
+          }
+
+          editorContents.setContentPersistedIds(
+            localContent.formId,
+            { id: content.id, dataContentId: content.dataContentId },
+            localContent.dataContentId,
+          );
+        });
+
+        if (isAutoSaveEnabledRef.current) {
+          editorContents.markSaved(
+            localContents.map((localContent) => {
+              const persisted = contents.find((content) => content.formId === localContent.formId);
+
+              return persisted ? { ...localContent, dataContentId: persisted.dataContentId } : localContent;
+            }),
+          );
+        }
+      } catch (err) {
+        console.error(err);
+
+        analytics.captureException(err, {
+          source: isEmbedded ? 'embed' : 'editor',
+          location: 'autosave_contents',
+          envelopeId: envelope.id,
+        });
+
+        setAutosaveError(true);
+
+        toast({
+          title: t`Save failed`,
+          description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
+          variant: 'destructive',
+          duration: 7500,
+        });
+      }
+    },
+    2000,
+    isAutoSaveEnabled,
+  );
+
   /**
    * Handles debouncing the envelope updates to the server.
    *
    * Will set the local envelope after the update is complete.
-   * When auto-save is disabled, marks unsaved changes but skips the network call.
    */
   const {
-    triggerSave: _updateEnvelopeDebounced,
-    setData: setUpdateEnvelopeData,
+    triggerSave: updateEnvelopeDebounced,
     flush: flushUpdateEnvelope,
     abort: abortUpdateEnvelope,
     isPending: isEnvelopeMutationPending,
-  } = useEnvelopeAutosave(async ({ data, meta }: UpdateEnvelopePayload) => {
-    try {
-      const response = !isEmbedded
-        ? await updateEnvelopeMutation.mutateAsync({
-            envelopeId: getEnvelope().id,
-            data,
-            meta,
-          })
-        : {};
+  } = useEnvelopeAutosave(
+    async ({ data, meta }: UpdateEnvelopePayload) => {
+      try {
+        const response = !isEmbedded
+          ? await updateEnvelopeMutation.mutateAsync({
+              envelopeId: getEnvelope().id,
+              data,
+              meta,
+            })
+          : {};
 
-      setEnvelope((prev) => ({
-        ...prev,
-        ...data,
-        authOptions: {
-          globalAccessAuth: data?.globalAccessAuth || [],
-          globalActionAuth: data?.globalActionAuth || [],
-        },
-        ...response,
-        documentMeta: {
-          ...prev.documentMeta,
-          ...meta,
-          // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
-          emailSettings: (meta?.emailSettings || null) as unknown as TDocumentEmailSettings | null,
-        },
-      }));
+        setEnvelope((prev) => ({
+          ...prev,
+          ...data,
+          authOptions: {
+            globalAccessAuth: data?.globalAccessAuth || [],
+            globalActionAuth: data?.globalActionAuth || [],
+          },
+          ...response,
+          documentMeta: {
+            ...prev.documentMeta,
+            ...meta,
+            // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
+            emailSettings: (meta?.emailSettings || null) as unknown as TDocumentEmailSettings | null,
+          },
+        }));
 
-      setAutosaveError(false);
-    } catch (err) {
-      console.error(err);
+        setAutosaveError(false);
+      } catch (err) {
+        console.error(err);
 
-      analytics.captureException(err, {
-        source: isEmbedded ? 'embed' : 'editor',
-        location: 'autosave_meta',
-        envelopeId: envelope.id,
-      });
+        analytics.captureException(err, {
+          source: isEmbedded ? 'embed' : 'editor',
+          location: 'autosave_meta',
+          envelopeId: envelope.id,
+        });
 
-      setAutosaveError(true);
+        setAutosaveError(true);
 
-      toast({
-        title: t`Save failed`,
-        description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
-        variant: 'destructive',
-        duration: 7500,
-      });
-
-      throw err;
-    }
-  }, 1000);
-
-  const updateEnvelopeDebounced = useCallback(
-    (envelopeUpdates: UpdateEnvelopePayload) => {
-      if (!isAutoSaveEnabledRef.current) {
-        setUpdateEnvelopeData(envelopeUpdates);
-        setHasUnsavedChanges(true);
-      } else {
-        _updateEnvelopeDebounced(envelopeUpdates);
+        toast({
+          title: t`Save failed`,
+          description: t`We encountered an error while attempting to save your changes. Your changes cannot be saved at this time.`,
+          variant: 'destructive',
+          duration: 7500,
+        });
       }
     },
-    [_updateEnvelopeDebounced, setUpdateEnvelopeData],
+    1000,
+    isAutoSaveEnabled,
   );
 
   const updateEnvelopeAsync = async (envelopeUpdates: UpdateEnvelopePayload) => {
@@ -617,7 +741,7 @@ export const EnvelopeEditorProvider = ({
     }));
 
     if (!isAutoSaveEnabledRef.current) {
-      setHasUnsavedChanges(true);
+      setHasOtherUnsavedChanges(true);
     }
 
     updateEnvelopeDebounced(envelopeUpdates);
@@ -663,6 +787,8 @@ export const EnvelopeEditorProvider = ({
       });
 
       editorFields.resetForm(fetchedEnvelopeData.data.fields);
+      editorContents.resetForm(fetchedEnvelopeData.data.contents);
+      clearHistoryTimeline();
     }
   };
 
@@ -671,14 +797,15 @@ export const EnvelopeEditorProvider = ({
   };
 
   const isAutosaving = useMemo(() => {
-    return isFieldsMutationPending || isRecipientsMutationPending || isEnvelopeMutationPending;
-  }, [isFieldsMutationPending, isRecipientsMutationPending, isEnvelopeMutationPending]);
+    return (
+      isFieldsMutationPending || isContentsMutationPending || isRecipientsMutationPending || isEnvelopeMutationPending
+    );
+  }, [isFieldsMutationPending, isContentsMutationPending, isRecipientsMutationPending, isEnvelopeMutationPending]);
 
   /**
-   * Block in-app navigation when there is an in-progress save, a failed save,
-   * or (when auto-save is off) unsaved manual changes.
-   * The UnsavedChangesDialog mounts at the editor root and reads this blocker.
-   * We skip blocking in embedded mode — embedded editors handle their own lifecycle.
+   * Block in-app navigation while a save is running, a save failed, or (when
+   * auto-save is off) there are unsaved manual changes. The dialog mounted at
+   * the editor root reads this blocker.
    */
   const navigationBlocker = useBlocker(({ currentLocation, nextLocation }) => {
     if (isEmbedded) {
@@ -698,18 +825,6 @@ export const EnvelopeEditorProvider = ({
 
     return false;
   });
-
-  useEffect(() => {
-    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!isAutoSaveEnabledRef.current && hasUnsavedChanges) {
-        event.preventDefault();
-        event.returnValue = '';
-      }
-    };
-
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [hasUnsavedChanges]);
 
   const relativePath = useMemo(() => {
     let documentRootPath = formatDocumentsPath(envelope.team.url);
@@ -765,10 +880,12 @@ export const EnvelopeEditorProvider = ({
     });
 
     editorFields.resetForm(currentEnvelope.fields);
+    editorContents.resetForm(currentEnvelope.contents);
+    clearHistoryTimeline();
   };
 
   const flushAutosave = async (): Promise<TEditorEnvelope> => {
-    await Promise.all([flushSetFields(), flushSetRecipients(), flushUpdateEnvelope()]);
+    await Promise.all([flushSetFields(), flushSetContents(), flushSetRecipients(), flushUpdateEnvelope()]);
 
     // Flush all registered external flushes (e.g., upload page's debounced item updates).
     const externalFlushes = Array.from(externalFlushCallbacksRef.current.values());
@@ -794,18 +911,26 @@ export const EnvelopeEditorProvider = ({
     void flushAutosave()
       .then(() => {
         editorFields.markSaved();
-        setHasUnsavedChanges(false);
+        editorContents.markSaved();
+        setHasOtherUnsavedChanges(false);
         setAutosaveError(false);
       })
       .catch(() => undefined);
-  }, [editorFields.markSaved, flushAutosave, isAutoSaveEnabled]);
+  }, [editorContents.markSaved, editorFields.markSaved, flushAutosave, isAutoSaveEnabled]);
 
-  /**
-   * Manually persist all pending local changes to the server.
-   *
-   * Temporarily forces auto-save behaviour so all three debounced flushes
-   * actually fire their network calls, then restores manual-save mode.
-   */
+  useEffect(() => {
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!isAutoSaveEnabledRef.current && hasUnsavedChanges) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedChanges]);
+
   const saveNow = async () => {
     // Temporarily flip to auto-save so the flush functions issue network calls.
     isAutoSaveEnabledRef.current = true;
@@ -813,29 +938,21 @@ export const EnvelopeEditorProvider = ({
     try {
       await flushAutosave();
       editorFields.markSaved();
-      setHasUnsavedChanges(false);
+      editorContents.markSaved();
+      setHasOtherUnsavedChanges(false);
       setAutosaveError(false);
     } finally {
-      // Restore to whatever the user has set.
       isAutoSaveEnabledRef.current = isAutoSaveEnabled;
     }
   };
 
-  /**
-   * Discard all unsaved local changes by reloading the envelope from the server
-   * and resetting the local form state.
-   */
   const discardChanges = async () => {
-    // Abort all pending debounce timers and clear queued data FIRST.
-    // This prevents flushAutosave() (called by handleStepChange on navigation)
-    // from sending stale local data to the server after the user chose to discard.
-    abortSetRecipients();
-    abortSetFields();
-    abortUpdateEnvelope();
+    // Clear queued data before flushing so stale local state is not sent.
+    await Promise.all([abortSetRecipients(), abortSetFields(), abortSetContents(), abortUpdateEnvelope()]);
 
     if (isEmbedded) {
       resetForms();
-      setHasUnsavedChanges(false);
+      setHasOtherUnsavedChanges(false);
       return;
     }
 
@@ -850,9 +967,11 @@ export const EnvelopeEditorProvider = ({
       });
 
       editorFields.resetForm(fetchedEnvelopeData.data.fields);
+      editorContents.resetForm(fetchedEnvelopeData.data.contents);
+      clearHistoryTimeline();
     }
 
-    setHasUnsavedChanges(false);
+    setHasOtherUnsavedChanges(false);
     setAutosaveError(false);
   };
 
@@ -872,7 +991,12 @@ export const EnvelopeEditorProvider = ({
         setRecipientsDebounced,
         setRecipientsAsync,
         editorFields,
+        editorContents,
         editorRecipients,
+        selectedEditorTab,
+        setSelectedEditorTab,
+        isPlacingItem,
+        setIsPlacingItem,
         autosaveError,
         flushAutosave,
         isAutosaving,
@@ -881,16 +1005,20 @@ export const EnvelopeEditorProvider = ({
         hasUnsavedChanges,
         saveNow,
         discardChanges,
+        undo,
+        redo,
+        canUndo: historyPastSourcesRef.current.length > 0,
+        canRedo: historyFutureSourcesRef.current.length > 0,
+        navigationBlocker,
+        isSnappingEnabled,
+        setIsSnappingEnabled,
         relativePath,
         syncEnvelope,
         navigateToStep,
         resetForms,
         registerExternalFlush,
         registerPendingMutation,
-        navigationBlocker,
         organisationEmails,
-        isSnappingEnabled,
-        setIsSnappingEnabled,
       }}
     >
       {children}
@@ -943,6 +1071,32 @@ const mapLocalRecipientsToRecipients = ({
       sendStatus: foundRecipient?.sendStatus || SendStatus.NOT_SENT,
       expiresAt: foundRecipient?.expiresAt || null,
       expirationNotifiedAt: foundRecipient?.expirationNotifiedAt || null,
+    };
+  });
+};
+
+type TEditorEnvelopeContentWithFormId = TEditorEnvelope['contents'][number] & {
+  formId?: string;
+};
+
+type MapLocalContentsToContentsOptions = {
+  localContents: TLocalContent[];
+  envelope: TEditorEnvelope;
+};
+
+const mapLocalContentsToContents = ({
+  envelope,
+  localContents,
+}: MapLocalContentsToContentsOptions): TEditorEnvelopeContentWithFormId[] => {
+  return localContents.map((content) => {
+    return {
+      id: content.id ?? `${PRESIGNED_ENVELOPE_CONTENT_ID_PREFIX}${content.formId}`,
+      formId: content.formId,
+      envelopeId: envelope.id,
+      envelopeItemId: content.envelopeItemId,
+      contentMeta: content.contentMeta,
+      dataContentId: content.dataContentId,
+      data: content.data,
     };
   });
 };
