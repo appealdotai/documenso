@@ -63,6 +63,7 @@ export const useEditorHistory = <T>({
   const lastSnapshotRef = useRef<T[] | null>(null);
   const savedSerializedRef = useRef<string | null>(null);
   const [isDirty, setIsDirty] = useState(false);
+  const [restoreVersion, setRestoreVersion] = useState(0);
   const [, setHistoryVersion] = useState(0);
 
   const bumpHistory = useCallback(() => {
@@ -124,6 +125,7 @@ export const useEditorHistory = <T>({
   const applyHistorySnapshot = useCallback(
     (snapshot: T[]) => {
       replaceItems(structuredClone(snapshot));
+      setRestoreVersion((version) => version + 1);
       lastSnapshotRef.current = structuredClone(snapshot);
       setIsDirty(savedSerializedRef.current !== null && serializeItems(snapshot) !== savedSerializedRef.current);
       onRestore(getItems);
@@ -164,6 +166,7 @@ export const useEditorHistory = <T>({
     (nextItems: T[]) => {
       historyPastRef.current = [];
       historyFutureRef.current = [];
+      setRestoreVersion((version) => version + 1);
       bumpHistory();
 
       const cloned = structuredClone(nextItems);
@@ -176,6 +179,7 @@ export const useEditorHistory = <T>({
   );
 
   return {
+    restoreVersion,
     isDirty,
     canUndo: historyPastRef.current.length > 0,
     canRedo: historyFutureRef.current.length > 0,

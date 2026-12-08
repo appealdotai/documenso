@@ -11,7 +11,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
  * save corrected by the response of the previous one (e.g. rows assigned an
  * ID by the server) is not sent with data captured before that correction.
  */
-export function useEnvelopeAutosave<T>(saveFn: (data: T) => Promise<void>, delay = 1000) {
+export function useEnvelopeAutosave<T>(saveFn: (data: T) => Promise<void>, delay = 1000, enabled = true) {
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // The edit waiting to be saved. Wrapped in an object so null always means "nothing queued".
@@ -32,12 +34,12 @@ export function useEnvelopeAutosave<T>(saveFn: (data: T) => Promise<void>, delay
    * Runs saves one at a time until the queue is empty. Anything queued
    * mid-save gets picked up on the next loop.
    */
-  const commit = useCallback((): Promise<void> => {
+  const commit = useCallback((force = false): Promise<void> => {
     if (commitPromiseRef.current) {
       return commitPromiseRef.current;
     }
 
-    if (!pendingRef.current) {
+    if (!pendingRef.current || (!force && !enabledRef.current)) {
       return Promise.resolve();
     }
 
@@ -45,18 +47,23 @@ export function useEnvelopeAutosave<T>(saveFn: (data: T) => Promise<void>, delay
       try {
         setIsCommiting(true);
 
-        while (pendingRef.current) {
+        while (pendingRef.current && (force || enabledRef.current)) {
           const { value } = pendingRef.current;
           pendingRef.current = null;
 
           // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
-          await saveFnRef.current(typeof value === 'function' ? (value as () => T)() : value);
+          try {
+            await saveFnRef.current(typeof value === 'function' ? (value as () => T)() : value);
+          } catch (error) {
+            pendingRef.current ??= { value };
+            throw error;
+          }
         }
       } finally {
         // eslint-disable-next-line require-atomic-updates
         commitPromiseRef.current = null;
         setIsCommiting(false);
-        setIsPending(false);
+        setIsPending(pendingRef.current !== null);
       }
     })();
 
@@ -73,6 +80,11 @@ export function useEnvelopeAutosave<T>(saveFn: (data: T) => Promise<void>, delay
 
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
+      }
+
+      if (!enabledRef.current) {
+        return;
       }
 
       timeoutRef.current = setTimeout(() => {
@@ -87,7 +99,7 @@ export function useEnvelopeAutosave<T>(saveFn: (data: T) => Promise<void>, delay
    * Skip the debounce and save now. The editor calls this when it needs
    * everything persisted, e.g. before sending or switching steps.
    */
-  const setData = useCallback((data: T) => {
+  const setData = useCallback((data: T | (() => T)) => {
     pendingRef.current = { value: data };
     setIsPending(true);
   }, []);
@@ -97,7 +109,11 @@ export function useEnvelopeAutosave<T>(saveFn: (data: T) => Promise<void>, delay
       timeoutRef.current = null;
     }
 
-    await commit();
+    await commit(true);
+    // A flush can join a background save which stopped when autosave was disabled.
+    if (pendingRef.current) {
+      await commit(true);
+    }
   }, [commit]);
 
   /**
@@ -112,7 +128,15 @@ export function useEnvelopeAutosave<T>(saveFn: (data: T) => Promise<void>, delay
 
     pendingRef.current = null;
     setIsPending(false);
+    return commitPromiseRef.current ?? Promise.resolve();
   }, []);
+
+  useEffect(() => {
+    if (!enabled && timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+  }, [enabled]);
 
   useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {

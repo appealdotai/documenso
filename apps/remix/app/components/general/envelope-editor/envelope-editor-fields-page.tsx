@@ -580,74 +580,81 @@ export const EnvelopeEditorFieldsPage = () => {
                           </>
                         )}
 
-                        <div className="px-4 [&_label]:text-foreground/70 [&_label]:text-xs">
-                          <h3 className="font-semibold text-sm">
-                            {_(FieldSettingsTypeTranslations[selectedField.type])}
-                          </h3>
+                        <EditorFieldSettings
+                          key={`${selectedField.formId}-${editorFields.restoreVersion}`}
+                          onValueChange={updateSelectedFieldMeta}
+                        >
+                          {(updateSelectedFieldMeta) => (
+                            <div className="px-4 [&_label]:text-foreground/70 [&_label]:text-xs">
+                              <h3 className="font-semibold text-sm">
+                                {_(FieldSettingsTypeTranslations[selectedField.type])}
+                              </h3>
 
-                          {match(selectedField.type)
-                            .with(FieldType.SIGNATURE, () => (
-                              <EditorFieldSignatureForm
-                                value={selectedField?.fieldMeta as TSignatureFieldMeta | undefined}
-                                onValueChange={(value) => updateSelectedFieldMeta(value)}
-                              />
-                            ))
-                            .with(FieldType.CHECKBOX, () => (
-                              <EditorFieldCheckboxForm
-                                value={selectedField?.fieldMeta as TCheckboxFieldMeta | undefined}
-                                onValueChange={(value) => updateSelectedFieldMeta(value)}
-                              />
-                            ))
-                            .with(FieldType.DATE, () => (
-                              <EditorFieldDateForm
-                                value={selectedField?.fieldMeta as TDateFieldMeta | undefined}
-                                onValueChange={(value) => updateSelectedFieldMeta(value)}
-                              />
-                            ))
-                            .with(FieldType.DROPDOWN, () => (
-                              <EditorFieldDropdownForm
-                                value={selectedField?.fieldMeta as TDropdownFieldMeta | undefined}
-                                onValueChange={(value) => updateSelectedFieldMeta(value)}
-                              />
-                            ))
-                            .with(FieldType.EMAIL, () => (
-                              <EditorFieldEmailForm
-                                value={selectedField?.fieldMeta as TEmailFieldMeta | undefined}
-                                onValueChange={(value) => updateSelectedFieldMeta(value)}
-                              />
-                            ))
-                            .with(FieldType.INITIALS, () => (
-                              <EditorFieldInitialsForm
-                                value={selectedField?.fieldMeta as TInitialsFieldMeta | undefined}
-                                onValueChange={(value) => updateSelectedFieldMeta(value)}
-                              />
-                            ))
-                            .with(FieldType.NAME, () => (
-                              <EditorFieldNameForm
-                                value={selectedField?.fieldMeta as TNameFieldMeta | undefined}
-                                onValueChange={(value) => updateSelectedFieldMeta(value)}
-                              />
-                            ))
-                            .with(FieldType.NUMBER, () => (
-                              <EditorFieldNumberForm
-                                value={selectedField?.fieldMeta as TNumberFieldMeta | undefined}
-                                onValueChange={(value) => updateSelectedFieldMeta(value)}
-                              />
-                            ))
-                            .with(FieldType.RADIO, () => (
-                              <EditorFieldRadioForm
-                                value={selectedField?.fieldMeta as TRadioFieldMeta | undefined}
-                                onValueChange={(value) => updateSelectedFieldMeta(value)}
-                              />
-                            ))
-                            .with(FieldType.TEXT, () => (
-                              <EditorFieldTextForm
-                                value={selectedField?.fieldMeta as TTextFieldMeta | undefined}
-                                onValueChange={(value) => updateSelectedFieldMeta(value)}
-                              />
-                            ))
-                            .otherwise(() => null)}
-                        </div>
+                              {match(selectedField.type)
+                                .with(FieldType.SIGNATURE, () => (
+                                  <EditorFieldSignatureForm
+                                    value={selectedField?.fieldMeta as TSignatureFieldMeta | undefined}
+                                    onValueChange={(value) => updateSelectedFieldMeta(value)}
+                                  />
+                                ))
+                                .with(FieldType.CHECKBOX, () => (
+                                  <EditorFieldCheckboxForm
+                                    value={selectedField?.fieldMeta as TCheckboxFieldMeta | undefined}
+                                    onValueChange={(value) => updateSelectedFieldMeta(value)}
+                                  />
+                                ))
+                                .with(FieldType.DATE, () => (
+                                  <EditorFieldDateForm
+                                    value={selectedField?.fieldMeta as TDateFieldMeta | undefined}
+                                    onValueChange={(value) => updateSelectedFieldMeta(value)}
+                                  />
+                                ))
+                                .with(FieldType.DROPDOWN, () => (
+                                  <EditorFieldDropdownForm
+                                    value={selectedField?.fieldMeta as TDropdownFieldMeta | undefined}
+                                    onValueChange={(value) => updateSelectedFieldMeta(value)}
+                                  />
+                                ))
+                                .with(FieldType.EMAIL, () => (
+                                  <EditorFieldEmailForm
+                                    value={selectedField?.fieldMeta as TEmailFieldMeta | undefined}
+                                    onValueChange={(value) => updateSelectedFieldMeta(value)}
+                                  />
+                                ))
+                                .with(FieldType.INITIALS, () => (
+                                  <EditorFieldInitialsForm
+                                    value={selectedField?.fieldMeta as TInitialsFieldMeta | undefined}
+                                    onValueChange={(value) => updateSelectedFieldMeta(value)}
+                                  />
+                                ))
+                                .with(FieldType.NAME, () => (
+                                  <EditorFieldNameForm
+                                    value={selectedField?.fieldMeta as TNameFieldMeta | undefined}
+                                    onValueChange={(value) => updateSelectedFieldMeta(value)}
+                                  />
+                                ))
+                                .with(FieldType.NUMBER, () => (
+                                  <EditorFieldNumberForm
+                                    value={selectedField?.fieldMeta as TNumberFieldMeta | undefined}
+                                    onValueChange={(value) => updateSelectedFieldMeta(value)}
+                                  />
+                                ))
+                                .with(FieldType.RADIO, () => (
+                                  <EditorFieldRadioForm
+                                    value={selectedField?.fieldMeta as TRadioFieldMeta | undefined}
+                                    onValueChange={(value) => updateSelectedFieldMeta(value)}
+                                  />
+                                ))
+                                .with(FieldType.TEXT, () => (
+                                  <EditorFieldTextForm
+                                    value={selectedField?.fieldMeta as TTextFieldMeta | undefined}
+                                    onValueChange={(value) => updateSelectedFieldMeta(value)}
+                                  />
+                                ))
+                                .otherwise(() => null)}
+                            </div>
+                          )}
+                        </EditorFieldSettings>
                       </section>
                     )}
                   </AnimateGenericFadeInOut>
@@ -773,4 +780,29 @@ export const EnvelopeEditorFieldsPage = () => {
       <ContentImageUploadDialog.Root />
     </>
   );
+};
+
+const EditorFieldSettings = ({
+  children,
+  onValueChange,
+}: {
+  children: (onValueChange: (value: TFieldMetaSchema) => void) => React.ReactNode;
+  onValueChange: (value: TFieldMetaSchema) => void;
+}) => {
+  const isInitializingRef = useRef(true);
+
+  useEffect(() => {
+    isInitializingRef.current = false;
+
+    return () => {
+      isInitializingRef.current = true;
+    };
+  }, []);
+
+  return children((value) => {
+    // Field forms emit normalized defaults on mount; opening settings is not an edit.
+    if (!isInitializingRef.current) {
+      onValueChange(value);
+    }
+  });
 };

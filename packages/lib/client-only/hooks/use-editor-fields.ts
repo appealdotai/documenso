@@ -69,6 +69,7 @@ export const reorderFieldsByDirection = (
 };
 
 type UseEditorFieldsResponse = {
+  restoreVersion: number;
   localFields: TLocalField[];
   isDirty: boolean;
   markSaved: (fields?: TLocalField[]) => void;
@@ -310,6 +311,7 @@ export const useEditorFields = ({
   }, [selectedRecipientId, envelope.recipients]);
 
   return {
+    restoreVersion: history.restoreVersion,
     // Core state
     localFields: fieldsArray.items,
     isDirty: history.isDirty,
